@@ -13,7 +13,9 @@ import { kempeComponent, previewSwap, shortestSwapPath } from '../src/model/kemp
 import { solve, countSolutions, isExtendable, nearestSolution, chromaticNumber, viableCandidates } from '../src/model/solver.js';
 import { computeHint } from '../src/services/hint-engine.js';
 import { createHintService } from '../src/services/hints.js';
-import { createStorage, createSaveManager, validateSnapshot, emptySnapshot, storageKey } from '../src/storage.js';
+import { createStorage, createSaveManager, validateSnapshot, emptySnapshot, storageKey, sessionKey, MAX_SESSIONS } from '../src/storage.js';
+import index from '../src/content/generated/index.js';
+import manifest from '../src/content/generated/daily-manifest.js';
 import { resolveEntry, sanitizeSettings } from '../src/services/settings.js';
 
 // ── independent helpers (never the solver under test) ──
@@ -200,6 +202,31 @@ test('restart is a single undoable command', () => {
     assert.deepEqual(s.colors, [0, EMPTY, EMPTY, EMPTY]);
     s = execute(p, s, { type: 'undo' }).state;
     assert.deepEqual(s.colors, [0, 1, 2, EMPTY]);
+});
+
+test('restart begins a fresh attempt; undoing it brings the used hints back', () => {
+    const p = puzzle(PATH4);
+    let s = createState(p);
+    assert.equal(execute(p, s, { type: 'restart' }).reason, 'noop', 'nothing to restart');
+    s = execute(p, s, { type: 'fill', region: 0, color: 1 }).state;
+    s = execute(p, s, { type: 'hint-used' }).state;
+    s = execute(p, s, { type: 'restart' }).state;
+    assert.equal(s.hintsUsed, 0);
+    s = execute(p, s, { type: 'hint-used' }).state;
+    s = execute(p, s, { type: 'undo' }).state;
+    assert.deepEqual(s.colors, [1, EMPTY, EMPTY, EMPTY]);
+    assert.equal(s.hintsUsed, 2, 'a hinted layout cannot be laundered through restart and undo');
+    s = restoreState(p, JSON.parse(JSON.stringify(serializeState(s))));
+    s = execute(p, s, { type: 'redo' }).state;
+    assert.equal(s.hintsUsed, 1);
+    // a hint on an untouched page can be set aside as well
+    let t = execute(p, createState(p), { type: 'hint-used' }).state;
+    t = execute(p, t, { type: 'restart' }).state;
+    assert.equal(t.hintsUsed, 0);
+    // tampered or malformed counters drop the history instead of being trusted
+    const bad = serializeState(t);
+    bad.undo = [{ k: 'restart', c: [], h: -5 }];
+    assert.deepEqual(restoreState(p, bad).undo, []);
 });
 
 test('history beyond the cap keeps recent commands and reports truncation', () => {
@@ -443,6 +470,13 @@ test('snapshot validation drops corrupted parts', () => {
     assert.equal(v.collection.length, 1);
     assert.equal(validateSnapshot('garbage').schema, 1);
     assert.equal(validateSnapshot({ schema: 99 }).current, null);
+});
+
+test('every page of the atlas keeps its own unfinished session', () => {
+    const ids = [...index.main, ...index.stories, ...manifest.entries].map(e => sessionKey(e.id, e.revision));
+    assert.ok(MAX_SESSIONS >= ids.length, `${ids.length} pages need more than ${MAX_SESSIONS} slots`);
+    const raw = { ...emptySnapshot(), sessions: Object.fromEntries(ids.map((k, i) => [k, { colors: [0, EMPTY], touchedAt: i }])) };
+    assert.deepEqual(Object.keys(validateSnapshot(raw).sessions).sort(), ids.slice().sort());
 });
 
 test('multi-tab: a newer write from another tab is never silently overwritten', () => {

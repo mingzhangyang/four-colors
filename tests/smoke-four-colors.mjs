@@ -388,6 +388,26 @@ await scenario('progress and history survive a reload', async () => {
     await ctx.close();
 });
 
+await scenario('unfinished pages survive opening many others', async () => {
+    const { page, ctx } = await open({ hash: '#/p/FC05', seed: seedDone(['FC01', 'FC02', 'FC03', 'FC04']) });
+    await waitPlay(page, 'FC05');
+    for (const [i, c] of [[0, 0], [1, 1]]) { await pickColor(page, c); await tap(page, i); }
+    const painted = await colors(page);
+    assert.equal(painted.filter(c => c >= 0).length, 2);
+    for (let no = 1; no <= 20; no++) {
+        await page.evaluate(n => { location.hash = `#/daily/${n}`; }, no);
+        await waitPlay(page, `D${String(no).padStart(3, '0')}`);
+    }
+    await page.waitForTimeout(300);
+    await page.reload();
+    await page.evaluate(() => { location.hash = '#/p/FC05'; });
+    await waitPlay(page, 'FC05');
+    assert.deepEqual(await colors(page), painted);
+    await page.click('.dock-actions .icon-btn:first-child');
+    assert.equal((await colors(page))[1], -1, 'a short undo range is kept too');
+    await ctx.close();
+});
+
 await scenario('keyboard: arrows, 1–4, Enter, Backspace, Ctrl+Z', async () => {
     const { page, ctx } = await open({ hash: '#/p/FC04', seed: seedDone(['FC01', 'FC02', 'FC03']) });
     await waitPlay(page, 'FC04');
@@ -509,6 +529,12 @@ await scenario('hints: layered, honest “must be”, and recorded as assisted',
     const save = await page.evaluate(k => JSON.parse(localStorage.getItem(k)), SAVE_KEY);
     assert.equal(save.progress.FC08.completed, true);
     assert.equal(save.progress.FC08.independent, false);
+    // starting over and finishing alone still earns the unassisted record
+    await page.evaluate(() => window.__fourColors.commit({ type: 'restart' }));
+    await solveFromWitness(page);
+    await page.waitForSelector('.complete-bar:not([hidden])');
+    assert.equal(await page.evaluate(() => window.__fourColors.snapshot.progress.FC08.independent), true);
+    assert.match(await statusText(page), /独立完成/);
     await ctx.close();
 });
 
@@ -539,6 +565,8 @@ await scenario('hints: a reply for an older state is dropped; a silent worker ti
     await s.page.click('.tray-hint');
     await s.page.waitForFunction(() => /暂时无法给出建议/.test(document.getElementById('status').textContent), null, { timeout: 5000 });
     assert.deepEqual(await colors(s.page), before, 'timeout never changes the page');
+    await solveFromWitness(s.page);
+    assert.equal(await s.page.evaluate(() => window.__fourColors.snapshot.progress.FC04.independent), true, 'no advice, no assistance');
     await s.ctx.close();
 });
 
@@ -787,6 +815,24 @@ await scenario('collection: recolor a restored page, save it, export it', async 
     await page.click('.collect-bar .btn-primary');
     await page.waitForSelector('.collection-card');
     assert.equal(await page.locator('.collection-card').count(), 1);
+    await ctx.close();
+});
+
+await scenario('collection: opens the coloring that was just painted, not the first solve', async () => {
+    const { page, ctx } = await open({ hash: '#/p/FC01', seed: seedDone([]) });
+    await waitPlay(page, 'FC01');
+    await solveFromWitness(page);
+    const first = await colors(page);
+    await page.evaluate(() => window.__fourColors.commit({ type: 'restart' }));
+    const second = first.map(c => (c + 1) % 4);
+    for (const [i, c] of second.entries()) { await pickColor(page, c); await tap(page, i); }
+    await page.click('.complete-bar a[href="#/collect/FC01"]');
+    await page.waitForSelector('.collect-bar:not([hidden])');
+    assert.deepEqual(await colors(page), second);
+    await page.reload();
+    await page.waitForSelector('.collect-bar:not([hidden])');
+    assert.deepEqual(await colors(page), second);
+    assert.deepEqual(await page.evaluate(() => window.__fourColors.snapshot.progress.FC01.solution), first, 'the first solve stays on record');
     await ctx.close();
 });
 

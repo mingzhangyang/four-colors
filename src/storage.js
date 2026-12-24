@@ -6,10 +6,15 @@
 export const GAME_ID = 'four-colors';
 export const STORAGE_VERSION = 1;
 export const SNAPSHOT_SCHEMA = 1;
-export const MAX_SESSIONS = 12;
+// Room for every page of the atlas: opening another page must never drop unfinished
+// work (tests/verify-four-colors-rules.mjs checks this against the content index).
+export const MAX_SESSIONS = 200;
 export const MAX_COLLECTION = 40;
 export const MAX_SAVED_HISTORY = 200;
 export const MAX_IDLE_HISTORY = 40;
+// Pages beyond the most recent ones keep their colors and a short undo range.
+export const RECENT_SESSIONS = 12;
+export const MAX_OLD_HISTORY = 10;
 
 export function storageKey(slot, version = STORAGE_VERSION) {
     return `game:${GAME_ID}:v${version}:${slot}`;
@@ -193,6 +198,7 @@ export function validateSnapshot(raw) {
 export function createSaveManager({ storage, tabId, slot = 'save' }) {
     let seenSeq = 0;
     let seenWriter = null;
+    const differs = head => head.writer !== tabId && (head.writeSeq !== seenSeq || head.writer !== seenWriter);
     return {
         load() {
             const snap = validateSnapshot(storage.get(slot, null));
@@ -206,14 +212,12 @@ export function createSaveManager({ storage, tabId, slot = 'save' }) {
         },
         /** True when the stored snapshot is not the one this tab last loaded or wrote. */
         hasConflict() {
-            const head = this.peek();
-            if (head.writer === tabId) return false;
-            return head.writeSeq !== seenSeq || head.writer !== seenWriter;
+            return differs(this.peek());
         },
         save(snapshot, { force = false } = {}) {
             if (!storage.available) return { ok: false, reason: 'unavailable' };
-            if (!force && this.hasConflict()) return { ok: false, reason: 'conflict' };
-            const head = this.peek();
+            const head = this.peek(); // parses the stored snapshot: once per save
+            if (!force && differs(head)) return { ok: false, reason: 'conflict' };
             const next = { ...snapshot, schema: SNAPSHOT_SCHEMA, writeSeq: Math.max(head.writeSeq, seenSeq) + 1, writer: tabId, savedAt: Date.now() };
             const ok = storage.trySet(slot, next);
             if (!ok) return { ok: false, reason: 'write-failed' };

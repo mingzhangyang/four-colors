@@ -20,12 +20,15 @@ import {
     numberedEntry, numberedBankPlan, countRestoredMaps,
 } from './services/daily.js';
 import { renderPage, renderMosaic, downloadCanvas, stampPattern } from './services/export.js';
-import { sessionKey, MAX_SESSIONS, MAX_COLLECTION, MAX_IDLE_HISTORY, MAX_SAVED_HISTORY } from './storage.js';
+import {
+    sessionKey, MAX_SESSIONS, MAX_COLLECTION, MAX_SAVED_HISTORY, MAX_IDLE_HISTORY, MAX_OLD_HISTORY, RECENT_SESSIONS,
+} from './storage.js';
 import { createAnalytics } from './services/analytics.js';
 
 const GAMES_URL = 'https://games.orangely.xyz/';
 const SITE_URL = 'https://four-colors.orangely.xyz/';
 const SAVE_DELAY = 220;
+const NO_ADVICE = new Set(['hint.unavailable', 'hint.swapDone']);
 
 export function createGame({ root, storage, saves, settings, hints, audio, now = () => Date.now(), tabId }) {
     let snap = saves.load();
@@ -266,7 +269,7 @@ export function createGame({ root, storage, saves, settings, hints, audio, now =
         const keys = Object.keys(snap.sessions).sort((a, b) => (snap.sessions[b].touchedAt || 0) - (snap.sessions[a].touchedAt || 0));
         keys.forEach((k, i) => {
             if (i >= MAX_SESSIONS) delete snap.sessions[k];
-            else if (k !== key) snap.sessions[k] = trimSavedHistory(snap.sessions[k], MAX_IDLE_HISTORY);
+            else if (k !== key) snap.sessions[k] = trimSavedHistory(snap.sessions[k], i < RECENT_SESSIONS ? MAX_IDLE_HISTORY : MAX_OLD_HISTORY);
         });
     }
 
@@ -584,10 +587,13 @@ export function createGame({ root, storage, saves, settings, hints, audio, now =
         analyticsStarted = false;
         let colorsSeed = null;
         if (kind === 'collect') {
+            // recolor what the player just finished; the first solve is the fallback
             const rec = snap.progress[level.id];
-            colorsSeed = collectItem ? collectItem.colors.slice()
-                : (play && play.level.id === level.id ? play.state.colors.slice()
-                    : (rec && rec.solution && rec.solutionRevision === level.revision ? rec.solution.slice() : level.witness.slice()));
+            const last = snap.sessions[sessionKey(level.id, level.revision)];
+            const lastDone = last && last.colors.length === level.adj.length && evaluate(level, last.colors).complete;
+            colorsSeed = (collectItem ? collectItem.colors
+                : lastDone ? last.colors
+                    : rec && rec.solution && rec.solutionRevision === level.revision ? rec.solution : level.witness).slice();
         }
         const puzzle = puzzleFor(level, kind, colorsSeed);
         let state = null;
@@ -1113,7 +1119,6 @@ export function createGame({ root, storage, saves, settings, hints, audio, now =
         if (!p || p.kind === 'collect' || p.hintPending) return;
         const sameState = p.hintRevision === p.state.stateRevision && p.hint;
         const layer = sameState ? Math.min(3, p.hintLayer + 1) : 1;
-        commit({ type: 'hint-used' });
         p.hintPending = true;
         p.override = null;
         renderPlay();
@@ -1129,6 +1134,8 @@ export function createGame({ root, storage, saves, settings, hints, audio, now =
         p.hint = reply.result || { layer, key: 'hint.unavailable', params: {}, regions: [], pairs: [] };
         p.hintLayer = p.hint.layer || layer;
         p.hintRevision = p.state.stateRevision;
+        // only advice the player actually received counts as assistance
+        if (!NO_ADVICE.has(p.hint.key)) commit({ type: 'hint-used' });
         if (p.hint.suggestion && p.hint.suggestion.type === 'swap' && allowed('swap')) {
             // pre-select the suggested pair so the player only needs to tap
             const { a, b } = p.hint.suggestion;
