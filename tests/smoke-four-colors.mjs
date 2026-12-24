@@ -11,6 +11,7 @@ import { existsSync } from 'node:fs';
 import { chromium } from 'playwright';
 import { startServer } from './lib/serve.mjs';
 import { ART_SAMPLES, ART_ENVELOPE_RADIUS } from '../src/render/scenery.js';
+import index from '../src/content/generated/index.js';
 import manifest from '../src/content/generated/daily-manifest.js';
 
 const DIST = process.env.SMOKE_DIR || 'dist';
@@ -232,6 +233,66 @@ await scenario('painting, conflict borders, undo and redo', async () => {
     await ctx.close();
 });
 
+await scenario('a walled-in blank is outlined and explained, and repainting a neighbour clears it', async () => {
+    // FC07 region D is the playtest sketch: one plot ringed by exactly four others
+    const { page, ctx, errors } = await open({ hash: '#/p/FC07', seed: seedDone(['FC01', 'FC02', 'FC03', 'FC04', 'FC05', 'FC06']) });
+    await waitPlay(page, 'FC07');
+    const { centre, ring } = await page.evaluate(() => {
+        const { adj, ids } = window.__fourColors.play.level;
+        const i = ids.indexOf('D');
+        return { centre: i, ring: adj[i] };
+    });
+    assert.equal(ring.length, 4);
+    for (const [k, r] of ring.entries()) {
+        assert.equal(await page.locator('.blocked-region').count(), 0);
+        await pickColor(page, k);
+        await tap(page, r);
+    }
+    assert.equal(await page.locator('.blocked-region').count(), 1);
+    assert.match(await statusText(page), /圈出的空白（D）四周已用满 4 种颜色.*没有锁/);
+    assert.equal(await page.evaluate(() => window.__fourColors.play.state.hintsUsed), 0, 'stating the rule is not a hint');
+    // the wall opens as soon as one neighbour reuses a color it does not touch
+    const free = await page.evaluate(rs => {
+        const { adj } = window.__fourColors.play.level;
+        const c = window.__fourColors.play.state.colors;
+        for (const r of rs) for (const s of rs) if (r !== s && !adj[r].includes(s) && !adj[r].some(j => c[j] === c[s])) return { r, c: c[s] };
+        return null;
+    }, ring);
+    await pickColor(page, free.c);
+    await tap(page, free.r);
+    assert.equal(await page.locator('.blocked-region').count(), 0);
+    assert.match(await statusText(page), /还有/);
+    assert.equal((await colors(page))[centre], -1);
+    assert.deepEqual(errors, []);
+    await ctx.close();
+});
+
+await scenario('pages that open half painted say what may be changed', async () => {
+    const { page, ctx, errors } = await open({ hash: '#/p/FC16', viewport: { width: 320, height: 454 }, seed: seedDone(['FC26']) });
+    // every page whose starting colors already leave a blank without any color
+    const pages = ['FC16', 'FC20', 'FC22', 'FC25', 'FC27', 'FC30', 'FC31', 'D004', 'D009', 'D014', 'D019', 'D024', 'D029', 'D034', 'D039', 'D044', 'D049', 'D054', 'D059'];
+    const quiet = ['D004', 'D034']; // dead ends that are not visible as a walled-in blank yet
+    for (const id of pages) {
+        await page.evaluate(h => { location.hash = h; }, id.startsWith('D') ? `#/daily/${Number(id.slice(1))}` : `#/p/${id}`);
+        await waitPlay(page, id);
+        assert.match(await page.locator('.legend').textContent(), /都可以改/, `${id} names what may change`);
+        assert.equal(await page.locator('.blocked-region').count() > 0, !quiet.includes(id), id);
+        if (!quiet.includes(id)) assert.match(await statusText(page), /四周已用满 4 种颜色/, id);
+        const fit = await page.evaluate(() => {
+            const dock = document.querySelector('.dock-main').getBoundingClientRect();
+            const s = document.querySelector('svg.map').getScreenCTM().a;
+            return { bottom: dock.bottom - innerHeight, r: Math.min(...window.__fourColors.play.level.labels.map(l => l[2])) * s };
+        });
+        assert.ok(fit.bottom <= 0.5, `${id}: dock pushed ${fit.bottom}px off screen`);
+        assert.ok(fit.r >= 9, `${id}: smallest region radius ${fit.r.toFixed(1)}px`);
+    }
+    await page.evaluate(() => { location.hash = '#/p/FC18'; });
+    await waitPlay(page, 'FC18');
+    assert.doesNotMatch(await page.locator('.legend').textContent(), /都可以改/, 'locked clues alone need no such note');
+    assert.deepEqual(errors, []);
+    await ctx.close();
+});
+
 await scenario('completion: records, seal, landmarks and next page without a blocking dialog', async () => {
     const { page, ctx, errors } = await open({ hash: '#/p/FC01' });
     await waitPlay(page, 'FC01');
@@ -325,6 +386,26 @@ await scenario('progress and history survive a reload', async () => {
     assert.equal(c[1], 3);
     await page.click('.dock-actions .icon-btn:first-child');
     assert.equal((await colors(page))[1], -1, 'undo works after reload');
+    await ctx.close();
+});
+
+await scenario('unfinished pages survive opening many others', async () => {
+    const { page, ctx } = await open({ hash: '#/p/FC05', seed: seedDone(['FC01', 'FC02', 'FC03', 'FC04']) });
+    await waitPlay(page, 'FC05');
+    for (const [i, c] of [[0, 0], [1, 1]]) { await pickColor(page, c); await tap(page, i); }
+    const painted = await colors(page);
+    assert.equal(painted.filter(c => c >= 0).length, 2);
+    for (let no = 1; no <= 20; no++) {
+        await page.evaluate(n => { location.hash = `#/daily/${n}`; }, no);
+        await waitPlay(page, `D${String(no).padStart(3, '0')}`);
+    }
+    await page.waitForTimeout(300);
+    await page.reload();
+    await page.evaluate(() => { location.hash = '#/p/FC05'; });
+    await waitPlay(page, 'FC05');
+    assert.deepEqual(await colors(page), painted);
+    await page.click('.dock-actions .icon-btn:first-child');
+    assert.equal((await colors(page))[1], -1, 'a short undo range is kept too');
     await ctx.close();
 });
 
@@ -449,6 +530,12 @@ await scenario('hints: layered, honest “must be”, and recorded as assisted',
     const save = await page.evaluate(k => JSON.parse(localStorage.getItem(k)), SAVE_KEY);
     assert.equal(save.progress.FC08.completed, true);
     assert.equal(save.progress.FC08.independent, false);
+    // starting over and finishing alone still earns the unassisted record
+    await page.evaluate(() => window.__fourColors.commit({ type: 'restart' }));
+    await solveFromWitness(page);
+    await page.waitForSelector('.complete-bar:not([hidden])');
+    assert.equal(await page.evaluate(() => window.__fourColors.snapshot.progress.FC08.independent), true);
+    assert.match(await statusText(page), /独立完成/);
     await ctx.close();
 });
 
@@ -479,6 +566,8 @@ await scenario('hints: a reply for an older state is dropped; a silent worker ti
     await s.page.click('.tray-hint');
     await s.page.waitForFunction(() => /暂时无法给出建议/.test(document.getElementById('status').textContent), null, { timeout: 5000 });
     assert.deepEqual(await colors(s.page), before, 'timeout never changes the page');
+    await solveFromWitness(s.page);
+    assert.equal(await s.page.evaluate(() => window.__fourColors.snapshot.progress.FC04.independent), true, 'no advice, no assistance');
     await s.ctx.close();
 });
 
@@ -727,6 +816,138 @@ await scenario('collection: recolor a restored page, save it, export it', async 
     await page.click('.collect-bar .btn-primary');
     await page.waitForSelector('.collection-card');
     assert.equal(await page.locator('.collection-card').count(), 1);
+    await ctx.close();
+});
+
+await scenario('collection: opens the coloring that was just painted, not the first solve', async () => {
+    const { page, ctx } = await open({ hash: '#/p/FC01', seed: seedDone([]) });
+    await waitPlay(page, 'FC01');
+    await solveFromWitness(page);
+    const first = await colors(page);
+    await page.evaluate(() => window.__fourColors.commit({ type: 'restart' }));
+    const second = first.map(c => (c + 1) % 4);
+    for (const [i, c] of second.entries()) { await pickColor(page, c); await tap(page, i); }
+    await page.click('.complete-bar a[href="#/collect/FC01"]');
+    await page.waitForSelector('.collect-bar:not([hidden])');
+    assert.deepEqual(await colors(page), second);
+    await page.reload();
+    await page.waitForSelector('.collect-bar:not([hidden])');
+    assert.deepEqual(await colors(page), second);
+    assert.deepEqual(await page.evaluate(() => window.__fourColors.snapshot.progress.FC01.solution), first, 'the first solve stays on record');
+    await ctx.close();
+});
+
+await scenario('collection: unsaved recoloring is offered on leaving, and a deletion can be undone', async () => {
+    const item = (uid, c) => ({ uid, id: 'FC01', revision: 1, colors: [c, 1, 2, 3], texture: true, savedAt: 1 });
+    const { page, ctx, errors } = await open({ hash: '#/collect/FC01', seed: { ...seedDone(['FC01']), collection: [item('aa', 0), item('bb', 1)] } });
+    await page.waitForSelector('.collect-bar:not([hidden])');
+    // leaving an untouched page asks nothing
+    await page.click('.collect-bar .btn-primary');
+    await page.waitForSelector('.collection-card');
+    assert.equal(await page.locator('.toast').count(), 0);
+    await page.goBack();
+    await page.waitForSelector('.collect-bar:not([hidden])');
+    const start = await colors(page);
+    const wanted = (start[0] + 1) % 4;
+    await pickColor(page, wanted);
+    await tap(page, 0);
+    await page.click('.collect-bar .btn-primary');
+    await page.waitForSelector('.toast .toast-actions');
+    assert.match(await page.locator('.toast').textContent(), /四块田.*还没有收藏/);
+    assert.equal(await page.locator('dialog[open]').count(), 0, 'never blocks');
+    await page.click('.toast .btn-primary');
+    assert.equal(await page.locator('.collection-card').count(), 3);
+    const stored = () => page.evaluate(k => JSON.parse(localStorage.getItem(k)).collection.map(c => [c.uid, c.colors[0]]), SAVE_KEY);
+    assert.equal((await stored())[0][1], wanted);
+    // delete the middle card, then take it back
+    const before = await stored();
+    await page.locator('.collection-card').nth(1).locator('.btn-ghost').click();
+    assert.equal(await page.locator('.collection-card').count(), 2);
+    assert.equal((await stored()).length, 2);
+    await page.locator('.toast', { hasText: '已删除' }).locator('.btn').click();
+    assert.equal(await page.locator('.collection-card').count(), 3);
+    assert.deepEqual(await stored(), before, 'restored in place');
+    assert.deepEqual(errors, []);
+    await ctx.close();
+});
+
+await scenario('language and texture state follow every bar, dialog and page', async () => {
+    const item = (uid, texture) => ({ uid, id: 'FC01', revision: 1, colors: [0, 1, 2, 3], texture, savedAt: 1 });
+    const { page, ctx, errors } = await open({ hash: '#/p/FC01', seed: { ...seedDone([]), collection: [item('aa', true), item('bb', false)] } });
+    await waitPlay(page, 'FC01');
+    await solveFromWitness(page);
+    assert.match(await page.locator('.complete-bar').innerText(), /下一页/);
+    const setLanguage = async lang => {
+        await page.click('.topbar-right .icon-btn:last-child');
+        await page.click(`input[name="lang"][value="${lang}"]`);
+        const title = await page.locator('#settings-title').textContent();
+        const focused = await page.evaluate(() => document.activeElement.value);
+        await page.click('.settings-sheet .btn-primary');
+        return { title, focused };
+    };
+    assert.deepEqual(await setLanguage('en'), { title: 'Settings', focused: 'en' }, 'the open dialog switches too and keeps focus');
+    assert.match(await page.locator('.complete-bar').innerText(), /Next page/);
+    assert.doesNotMatch(await page.locator('.complete-bar').innerText(), /[\u4e00-\u9fff]/);
+    const texture = page.locator('.collect-bar .btn').first();
+    for (const [uid, on] of [['aa', 'true'], ['bb', 'false'], ['aa', 'true']]) {
+        await page.evaluate(h => { location.hash = h; }, `#/c/${uid}`);
+        await page.waitForFunction(u => window.__fourColors.play?.collectUid === u, uid);
+        assert.equal(await texture.getAttribute('aria-pressed'), on, uid);
+    }
+    assert.match(await page.locator('.collect-bar').innerText(), /Save this coloring/);
+    await setLanguage('zh');
+    assert.match(await page.locator('.collect-bar').innerText(), /收藏当前配色/);
+    // "stay on this page" belongs to one page only
+    await page.evaluate(() => { location.hash = '#/p/FC01'; });
+    await waitPlay(page, 'FC01');
+    await page.click('.complete-bar .btn-ghost');
+    assert.equal(await page.locator('.complete-bar .btn-ghost').isVisible(), false);
+    await page.evaluate(() => { location.hash = '#/p/FC02'; });
+    await waitPlay(page, 'FC02');
+    await solveFromWitness(page);
+    await page.evaluate(() => { location.hash = '#/p/FC01'; });
+    await waitPlay(page, 'FC01');
+    assert.equal(await page.locator('.complete-bar .btn-ghost').isVisible(), true);
+    assert.deepEqual(errors, []);
+    await ctx.close();
+});
+
+await scenario('exported heading never runs under the seal, in either language', async () => {
+    const recordText = () => {
+        window.__drawn = [];
+        const draw = CanvasRenderingContext2D.prototype.fillText;
+        CanvasRenderingContext2D.prototype.fillText = function (text, x, y, max) {
+            const m = this.getTransform();
+            window.__drawn.push({ text, left: m.a * x + m.c * y + m.e, width: Math.min(this.measureText(text).width, max ?? Infinity) * Math.hypot(m.a, m.b), centred: this.textAlign === 'center' });
+            return draw.apply(this, arguments);
+        };
+    };
+    for (const [lang, locale] of [['en', 'en-US'], ['zh', 'zh-CN']]) {
+        const ids = index.main.slice().sort((a, b) => b.name[lang].length - a.name[lang].length).slice(0, 3).map(e => e.id);
+        const { page, ctx } = await open({ hash: '#/atlas/ch1', locale, init: recordText, seed: seedDone(ids) });
+        for (const id of ids) {
+            await page.evaluate(h => { window.__drawn.length = 0; location.hash = h; }, `#/collect/${id}`);
+            await waitPlay(page, id);
+            const download = page.waitForEvent('download');
+            await page.click('.collect-bar .btn:nth-child(3)');
+            await download;
+            const drawn = await page.evaluate(() => window.__drawn);
+            const seal = drawn.find(d => d.centred);
+            const sealLeft = seal.left - 2 * 33.4; // 30 wide each way, rotated, drawn at 2×
+            assert.equal(drawn.length, 3);
+            for (const d of drawn.filter(x => !x.centred)) assert.ok(d.left + d.width <= sealLeft, `${lang} ${id}: “${d.text}” runs under the seal`);
+            assert.ok(seal.width <= 2 * 60, `${lang}: seal text fits its frame`);
+        }
+        await ctx.close();
+    }
+});
+
+await scenario('visible labels are part of the spoken names', async () => {
+    const { page, ctx } = await open({ hash: '#/atlas/ch1', seed: seedDone(['FC01']) });
+    const card = page.getByRole('link', { name: '01 四块田 已修复 · 独立完成', exact: true });
+    await card.click();
+    await waitPlay(page, 'FC01');
+    assert.equal(await page.locator('.paint[data-c="2"]').getAttribute('aria-label'), '3 青绿（方格）');
     await ctx.close();
 });
 

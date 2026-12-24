@@ -47,6 +47,20 @@ export function neighbourMask(adj, colors, i) {
     return mask;
 }
 
+/**
+ * Blank regions no color can be painted on right now: their neighbours already
+ * use every color the page allows. This is a fact about the current painting,
+ * never about the map — repainting an unlocked neighbour can free a color.
+ */
+export function blockedRegions(adj, colors, limit = COLOR_COUNT) {
+    const out = [];
+    for (let i = 0; i < adj.length; i++) {
+        if (colors[i] !== EMPTY) continue;
+        if (colorsUsed(adj[i].map(j => colors[j])).count >= limit) out.push(i);
+    }
+    return out;
+}
+
 export function targetsOf(puzzle) {
     return (puzzle.goals && puzzle.goals.targets) || [];
 }

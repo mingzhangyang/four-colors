@@ -2,9 +2,9 @@
 
 四色图志以 Cloudflare Workers 静态资源方式部署（`wrangler.jsonc`，无服务端代码），正式地址 **https://four-colors.orangely.xyz**。
 
-2026-10-17 的 Cloudflare 部署记录显示：**已有 `four-colors` Worker、生产部署和自定义域名**，最近生产版本由 Wrangler 发布。但未找到该 Worker 的 GitHub Workers Builds 构建记录和触发器。已部署不代表 Git 自动部署已建立，也不代表已经完成公网、手机和读屏验收。**不要再创建同名 Worker，也不要删除其现有 DNS 记录。**
+本仓库已通过 Workers Builds 关联到现有的 `four-colors` Worker：`main` 的提交 `5e042bb` 上有成功的 `Workers Builds: four-colors` 检查（2026-10-18）。2026-12-24 核对时，线上的 JS、CSS 和 60 张编号地图与该提交的本地构建逐字节一致；HTML 只多出 Cloudflare 自动注入的脚本。**不要再创建同名 Worker，也不要删除其现有 DNS 记录。** 自动部署成功不代表手机、读屏和试玩验收已经完成。
 
-## 在现有 Worker 上关联 GitHub（一次性）
+## GitHub 关联设置（已完成，重新关联时参考）
 
 1. Cloudflare → **Workers & Pages** → 选择已存在的 **`four-colors`**。
 2. 打开 **Settings → Builds → Connect**，授权 GitHub 后选 `mingzhangyang/four-colors`；不要走创建新 Worker 的入口。

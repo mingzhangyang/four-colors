@@ -15,7 +15,9 @@ concurrency:
 
 jobs:
   verify:
-    runs-on: ubuntu-latest
+    # Pinned: Playwright 1.56.1 has no Chromium for ubuntu-26.04, which ubuntu-latest
+    # now points to. Move both together.
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4

@@ -7,7 +7,7 @@ import {
     index, manifest, loadLevel, loadChapter, loadStories, nextMainId, loadDaily, dailyEntryById,
 } from './content/levels.js';
 import { chapterById, paletteFor } from './content/chapters.js';
-import { EMPTY, evaluate } from './model/rules.js';
+import { EMPTY, evaluate, blockedRegions } from './model/rules.js';
 import { createState, execute, restoreState, serializeState, swapCount, trimSavedHistory } from './model/commands.js';
 import { previewSwap } from './model/kempe.js';
 import { createMap } from './render/map.js';
@@ -20,12 +20,15 @@ import {
     numberedEntry, numberedBankPlan, countRestoredMaps,
 } from './services/daily.js';
 import { renderPage, renderMosaic, downloadCanvas, stampPattern } from './services/export.js';
-import { sessionKey, MAX_SESSIONS, MAX_COLLECTION, MAX_IDLE_HISTORY, MAX_SAVED_HISTORY } from './storage.js';
+import {
+    sessionKey, MAX_SESSIONS, MAX_COLLECTION, MAX_SAVED_HISTORY, MAX_IDLE_HISTORY, MAX_OLD_HISTORY, RECENT_SESSIONS,
+} from './storage.js';
 import { createAnalytics } from './services/analytics.js';
 
 const GAMES_URL = 'https://games.orangely.xyz/';
 const SITE_URL = 'https://four-colors.orangely.xyz/';
 const SAVE_DELAY = 220;
+const NO_ADVICE = new Set(['hint.unavailable', 'hint.swapDone']);
 
 export function createGame({ root, storage, saves, settings, hints, audio, now = () => Date.now(), tabId }) {
     let snap = saves.load();
@@ -92,7 +95,7 @@ export function createGame({ root, storage, saves, settings, hints, audio, now =
         dailyInfo: () => dailyInfo(),
         collection: () => snap.collection,
         exportItem: item => exportCollectionItem(item),
-        deleteItem: item => deleteCollectionItem(item),
+        deleteItem: (item, name) => deleteCollectionItem(item, name),
         fullWork: () => ({ done: index.main.filter(e => isDone(e.id)).length, total: index.main.length }),
     });
 
@@ -266,7 +269,7 @@ export function createGame({ root, storage, saves, settings, hints, audio, now =
         const keys = Object.keys(snap.sessions).sort((a, b) => (snap.sessions[b].touchedAt || 0) - (snap.sessions[a].touchedAt || 0));
         keys.forEach((k, i) => {
             if (i >= MAX_SESSIONS) delete snap.sessions[k];
-            else if (k !== key) snap.sessions[k] = trimSavedHistory(snap.sessions[k], MAX_IDLE_HISTORY);
+            else if (k !== key) snap.sessions[k] = trimSavedHistory(snap.sessions[k], i < RECENT_SESSIONS ? MAX_IDLE_HISTORY : MAX_OLD_HISTORY);
         });
     }
 
@@ -348,6 +351,10 @@ export function createGame({ root, storage, saves, settings, hints, audio, now =
             if (view === 'atlas') atlas.render();
             if (view === 'play') { refreshPlayLabels(); renderPlay(); }
             if (view === 'full') openFull();
+            if (settingsDialog.open) {
+                renderSettings();
+                settingsDialog.querySelector('input[name="lang"]:checked').focus();
+            }
         }
         if (key === 'theme') applyTheme();
         if (key === 'motion') {
@@ -378,6 +385,7 @@ export function createGame({ root, storage, saves, settings, hints, audio, now =
     }
 
     function refreshChrome() {
+        toasts.setLabel(t('a11y.notices'));
         brand.querySelector('.brand-text').textContent = t('app.title');
         backBtn.setAttribute('aria-label', t('nav.back'));
         backBtn.title = t('nav.back');
@@ -393,6 +401,11 @@ export function createGame({ root, storage, saves, settings, hints, audio, now =
     }
 
     function openSettings() {
+        renderSettings();
+        settingsDialog.showModal();
+    }
+
+    function renderSettings() {
         clear(settingsDialog);
         const s = settings.all();
         const radio = (name, value, label, current) => el('label', { class: 'choice' }, [
@@ -426,7 +439,6 @@ export function createGame({ root, storage, saves, settings, hints, audio, now =
                 el('div', { class: 'sheet-actions' }, [el('button', { class: 'btn btn-primary', value: 'close' }, [t('settings.close')])]),
             ]),
         );
-        settingsDialog.showModal();
     }
     settingsDialog.addEventListener('close', () => { if (view === 'atlas') atlas.render(); });
 
@@ -516,6 +528,7 @@ export function createGame({ root, storage, saves, settings, hints, audio, now =
         hints.cancelAll();
         pointer.cancel();
         if (saveTimer) flushSave();
+        if (play.kind === 'collect' && lookOf(play) !== play.savedLook) offerDraft(draftOf(play, pageTitle()));
         play = null;
     }
 
@@ -584,10 +597,13 @@ export function createGame({ root, storage, saves, settings, hints, audio, now =
         analyticsStarted = false;
         let colorsSeed = null;
         if (kind === 'collect') {
+            // recolor what the player just finished; the first solve is the fallback
             const rec = snap.progress[level.id];
-            colorsSeed = collectItem ? collectItem.colors.slice()
-                : (play && play.level.id === level.id ? play.state.colors.slice()
-                    : (rec && rec.solution && rec.solutionRevision === level.revision ? rec.solution.slice() : level.witness.slice()));
+            const last = snap.sessions[sessionKey(level.id, level.revision)];
+            const lastDone = last && last.colors.length === level.adj.length && evaluate(level, last.colors).complete;
+            colorsSeed = (collectItem ? collectItem.colors
+                : lastDone ? last.colors
+                    : rec && rec.solution && rec.solutionRevision === level.revision ? rec.solution : level.witness).slice();
         }
         const puzzle = puzzleFor(level, kind, colorsSeed);
         let state = null;
@@ -629,6 +645,7 @@ export function createGame({ root, storage, saves, settings, hints, audio, now =
             override: null,
             pulse: false,
         };
+        play.savedLook = lookOf(play);
         play.eval = evaluate(puzzle, state.colors);
         play.complete = kind !== 'collect' && play.eval.complete;
         snap.current = { kind, id: level.id, revision: level.revision };
@@ -640,6 +657,7 @@ export function createGame({ root, storage, saves, settings, hints, audio, now =
         playEl.dataset.chapter = level.chapter;
         playEl.classList.toggle('swap-only', swapOnlyPuzzle(puzzle));
         pageEl.classList.remove('reveal-now', 'celebrate');
+        completeBar.classList.remove('stayed');
         applyPalette();
         map.mount(level, {
             texture: kind === 'collect' ? play.collectTexture : settings.get('texture'),
@@ -681,7 +699,7 @@ export function createGame({ root, storage, saves, settings, hints, audio, now =
         mapHost.setAttribute('aria-label', `${pageTitle()}. ${t('a11y.map')}`);
         palette.setAttribute('aria-label', t('tool.palette'));
         paintBtns.forEach((b, c) => {
-            b.setAttribute('aria-label', colorWithPattern(c));
+            b.setAttribute('aria-label', `${c + 1} ${colorWithPattern(c)}`);
             b.title = `${colorWithPattern(c)} (${c + 1})`;
         });
         undoBtn.setAttribute('aria-label', t('tool.undo'));
@@ -693,8 +711,15 @@ export function createGame({ root, storage, saves, settings, hints, audio, now =
         for (const [b, k] of labels) b.querySelector('.tray-label').textContent = t(k);
         swapConfirm.textContent = t('swap.confirm');
         swapCancel.textContent = t('swap.cancel');
+        // rebuilt by the next render: their labels and pressed state belong to this page and language
+        completeBar.dataset.for = '';
+        clear(collectBar);
         const notes = [];
         if (lv.note && play.kind !== 'collect') notes.push(tx(lv.note));
+        // a page that opens half painted may start as a dead end: say what may change
+        if (play.kind !== 'collect' && allowed('fill') && (lv.initial || []).some(c => c !== EMPTY)) {
+            notes.push(t(lv.fixed.some(c => c !== EMPTY) ? 'status.prefilled' : 'status.prefilledFree'));
+        }
         if (lv.water) notes.push(t('status.water'));
         legend.textContent = notes.join(' ');
         legend.hidden = notes.length === 0;
@@ -721,6 +746,13 @@ export function createGame({ root, storage, saves, settings, hints, audio, now =
     }
 
     // ───────────────────────── rendering ─────────────────────────
+    /** Blank regions without any color left; matching neighbours are reported first. */
+    function blockedNow() {
+        const p = play;
+        if (p.kind === 'collect' || p.complete || p.eval.conflictCount || !p.eval.maxColorsOk) return [];
+        return blockedRegions(p.puzzle.adj, p.state.colors, p.eval.maxColors);
+    }
+
     function statusText() {
         const p = play;
         const ev = p.eval;
@@ -746,6 +778,8 @@ export function createGame({ root, storage, saves, settings, hints, audio, now =
         }
         if (ev.conflictCount) return ev.empty ? t('status.conflicts', { n: ev.conflictCount }) : t('status.conflictsAll', { n: ev.conflictCount });
         if (!ev.maxColorsOk) return t('status.tooManyColors', { used: ev.colorsUsed, max: ev.maxColors });
+        const blocked = p.state.tool === 'swap' ? [] : blockedNow();
+        if (blocked.length) return t('status.blocked', { region: listJoin(blocked.map(regionName)), n: ev.maxColors });
         const parts = [];
         if (ev.targetsTotal) parts.push(t('status.targets', { met: ev.targetsMet, total: ev.targetsTotal }));
         if (p.level.goals.optimalSwaps) parts.push(t('status.swapsUsed', { n: swapCount(p.state), best: p.level.goals.optimalSwaps }));
@@ -798,6 +832,7 @@ export function createGame({ root, storage, saves, settings, hints, audio, now =
         map.render({
             colors: state.colors,
             conflicts: p.kind === 'collect' ? [] : p.eval.conflicts,
+            blocked: blockedNow(),
             preview: p.preview && p.preview.regions.length ? p.preview : null,
             hint: p.hint && p.hintRevision === state.stateRevision ? p.hint : null,
             focus: p.focus,
@@ -1099,7 +1134,6 @@ export function createGame({ root, storage, saves, settings, hints, audio, now =
         if (!p || p.kind === 'collect' || p.hintPending) return;
         const sameState = p.hintRevision === p.state.stateRevision && p.hint;
         const layer = sameState ? Math.min(3, p.hintLayer + 1) : 1;
-        commit({ type: 'hint-used' });
         p.hintPending = true;
         p.override = null;
         renderPlay();
@@ -1115,6 +1149,8 @@ export function createGame({ root, storage, saves, settings, hints, audio, now =
         p.hint = reply.result || { layer, key: 'hint.unavailable', params: {}, regions: [], pairs: [] };
         p.hintLayer = p.hint.layer || layer;
         p.hintRevision = p.state.stateRevision;
+        // only advice the player actually received counts as assistance
+        if (!NO_ADVICE.has(p.hint.key)) commit({ type: 'hint-used' });
         if (p.hint.suggestion && p.hint.suggestion.type === 'swap' && allowed('swap')) {
             // pre-select the suggested pair so the player only needs to tap
             const { a, b } = p.hint.suggestion;
@@ -1204,29 +1240,57 @@ export function createGame({ root, storage, saves, settings, hints, audio, now =
         }
     }
 
-    function saveCollection() {
-        const p = play;
-        if (!p || p.kind !== 'collect') return;
-        if (p.collectUid) {
-            const item = snap.collection.find(c => c.uid === p.collectUid);
-            if (item) {
-                item.colors = p.state.colors.slice();
-                item.texture = p.collectTexture;
-                item.savedAt = now();
-                if (flushSave()) toasts.show('collect', t('collection.saved'));
-                return;
-            }
+    /** What a collection page looks like, to tell whether it has unsaved changes. */
+    function lookOf(p) {
+        return `${p.state.colors.join()}|${p.collectTexture}`;
+    }
+
+    function draftOf(p, name) {
+        return { uid: p.collectUid, id: p.level.id, revision: p.level.revision, colors: p.state.colors.slice(), texture: p.collectTexture, name };
+    }
+
+    /** Put a coloring into the collection (or update its item). Returns the uid, or null when full. */
+    function storeDraft(draft) {
+        const { id, revision, texture } = draft;
+        const look = { colors: draft.colors.slice(), texture, savedAt: now() };
+        const item = draft.uid && snap.collection.find(c => c.uid === draft.uid);
+        if (item) {
+            Object.assign(item, look);
+            return item.uid;
         }
         if (snap.collection.length >= MAX_COLLECTION) {
             toasts.show('collect', t('collection.full', { n: MAX_COLLECTION }));
-            return;
+            return null;
         }
-        const uid = `${p.level.id.toLowerCase()}-${now().toString(36)}`;
-        snap.collection.unshift({ uid, id: p.level.id, revision: p.level.revision, colors: p.state.colors.slice(), texture: p.collectTexture, savedAt: now() });
+        const uid = `${id.toLowerCase()}-${now().toString(36)}`;
+        snap.collection.unshift({ uid, id, revision, ...look });
+        return uid;
+    }
+
+    function saveCollection() {
+        const p = play;
+        if (!p || p.kind !== 'collect') return;
+        const uid = storeDraft(draftOf(p));
+        if (!uid) return;
         p.collectUid = uid;
+        p.savedLook = lookOf(p);
         snap.current.uid = uid;
         if (flushSave()) toasts.show('collect', t('collection.saved'));
         history.replaceState(null, '', `#/c/${uid}`);
+    }
+
+    /** Leaving a recolored page never blocks, but it does not drop the work silently either. */
+    function offerDraft(draft) {
+        toasts.show(`draft:${draft.uid || draft.id}`, t('collection.unsaved', { name: draft.name }), {
+            actions: [
+                { label: t('collection.keep'), primary: true, run: () => {
+                    if (!storeDraft(draft)) { offerDraft(draft); return; }
+                    if (flushSave()) toasts.show('collect', t('collection.saved'));
+                    if (view === 'atlas') atlas.render();
+                } },
+                { label: t('collection.discard'), run: () => {} },
+            ],
+        });
     }
 
     async function exportColors(level, colors, texture) {
@@ -1261,10 +1325,25 @@ export function createGame({ root, storage, saves, settings, hints, audio, now =
         }
     }
 
-    function deleteCollectionItem(item) {
+    function deleteCollectionItem(item, name) {
+        const at = snap.collection.findIndex(c => c.uid === item.uid);
+        if (at < 0) return;
         snap.collection = snap.collection.filter(c => c.uid !== item.uid);
         flushSave();
         atlas.render();
+        toasts.show(`deleted:${item.uid}`, t('collection.deleted', { name }), {
+            timeout: 10_000,
+            actions: [{ label: t('tool.undo'), primary: true, run: () => {
+                if (snap.collection.some(c => c.uid === item.uid)) return;
+                if (snap.collection.length >= MAX_COLLECTION) {
+                    toasts.show('collect', t('collection.full', { n: MAX_COLLECTION }));
+                    return;
+                }
+                snap.collection.splice(at, 0, item);
+                flushSave();
+                if (view === 'atlas') atlas.render();
+            } }],
+        });
     }
 
     async function openFull() {

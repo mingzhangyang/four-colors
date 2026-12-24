@@ -7,14 +7,17 @@ import { test, run } from './lib/harness.mjs';
 import { buildMesh } from '../tools/lib/mesh-build.mjs';
 import { compileMesh } from '../tools/lib/mesh-compiler.mjs';
 import { grid2x2, k4Disc, hexRing, bands } from '../tools/levels/shapes.mjs';
-import { EMPTY, evaluate, findConflicts, isValidSolution } from '../src/model/rules.js';
+import { EMPTY, evaluate, findConflicts, isValidSolution, blockedRegions } from '../src/model/rules.js';
 import { createState, execute, restoreState, serializeState, swapCount, trimSavedHistory, MAX_HISTORY } from '../src/model/commands.js';
 import { kempeComponent, previewSwap, shortestSwapPath } from '../src/model/kempe.js';
 import { solve, countSolutions, isExtendable, nearestSolution, chromaticNumber, viableCandidates } from '../src/model/solver.js';
 import { computeHint } from '../src/services/hint-engine.js';
 import { createHintService } from '../src/services/hints.js';
-import { createStorage, createSaveManager, validateSnapshot, emptySnapshot, storageKey } from '../src/storage.js';
+import { createStorage, createSaveManager, validateSnapshot, emptySnapshot, storageKey, sessionKey, MAX_SESSIONS } from '../src/storage.js';
+import index from '../src/content/generated/index.js';
+import manifest from '../src/content/generated/daily-manifest.js';
 import { resolveEntry, sanitizeSettings } from '../src/services/settings.js';
+import { t, setLang, _strings } from '../src/i18n.js';
 
 // ── independent helpers (never the solver under test) ──
 function bruteForceColorings(adj, k, preset = null) {
@@ -141,6 +144,16 @@ test('completion follows the rules, not a reference coloring (multiple solutions
     assert.ok(!isValidSolution(p, [0, 0, 1, 2]));
 });
 
+test('a blank region is blocked only when its neighbours use every allowed color', () => {
+    // the playtest sketch: a centre plot ringed by four plots
+    const wheel = [[1, 2, 3, 4], [0, 2, 4], [0, 1, 3], [0, 2, 4], [0, 1, 3]];
+    assert.deepEqual(blockedRegions(wheel, [-1, 0, 1, 2, 3]), [0]);
+    assert.deepEqual(blockedRegions(wheel, [-1, 0, 1, 0, 3]), [], 'repainting one neighbour frees a color');
+    assert.deepEqual(blockedRegions(wheel, [-1, 0, 1, 2, -1]), []);
+    assert.deepEqual(blockedRegions(wheel, [1, 0, 1, 2, 3]), [], 'painted regions are conflicts, not blocked');
+    assert.deepEqual(blockedRegions(wheel, [-1, 0, 1, 2, -1], 3), [0], 'fewer-color pages run out earlier');
+});
+
 test('fixed stamps cannot change and must hold for completion', () => {
     const p = puzzle(PATH4, { fixed: [2, EMPTY, EMPTY, EMPTY] });
     let s = createState(p);
@@ -190,6 +203,31 @@ test('restart is a single undoable command', () => {
     assert.deepEqual(s.colors, [0, EMPTY, EMPTY, EMPTY]);
     s = execute(p, s, { type: 'undo' }).state;
     assert.deepEqual(s.colors, [0, 1, 2, EMPTY]);
+});
+
+test('restart begins a fresh attempt; undoing it brings the used hints back', () => {
+    const p = puzzle(PATH4);
+    let s = createState(p);
+    assert.equal(execute(p, s, { type: 'restart' }).reason, 'noop', 'nothing to restart');
+    s = execute(p, s, { type: 'fill', region: 0, color: 1 }).state;
+    s = execute(p, s, { type: 'hint-used' }).state;
+    s = execute(p, s, { type: 'restart' }).state;
+    assert.equal(s.hintsUsed, 0);
+    s = execute(p, s, { type: 'hint-used' }).state;
+    s = execute(p, s, { type: 'undo' }).state;
+    assert.deepEqual(s.colors, [1, EMPTY, EMPTY, EMPTY]);
+    assert.equal(s.hintsUsed, 2, 'a hinted layout cannot be laundered through restart and undo');
+    s = restoreState(p, JSON.parse(JSON.stringify(serializeState(s))));
+    s = execute(p, s, { type: 'redo' }).state;
+    assert.equal(s.hintsUsed, 1);
+    // a hint on an untouched page can be set aside as well
+    let t = execute(p, createState(p), { type: 'hint-used' }).state;
+    t = execute(p, t, { type: 'restart' }).state;
+    assert.equal(t.hintsUsed, 0);
+    // tampered or malformed counters drop the history instead of being trusted
+    const bad = serializeState(t);
+    bad.undo = [{ k: 'restart', c: [], h: -5 }];
+    assert.deepEqual(restoreState(p, bad).undo, []);
 });
 
 test('history beyond the cap keeps recent commands and reports truncation', () => {
@@ -435,6 +473,13 @@ test('snapshot validation drops corrupted parts', () => {
     assert.equal(validateSnapshot({ schema: 99 }).current, null);
 });
 
+test('every page of the atlas keeps its own unfinished session', () => {
+    const ids = [...index.main, ...index.stories, ...manifest.entries].map(e => sessionKey(e.id, e.revision));
+    assert.ok(MAX_SESSIONS >= ids.length, `${ids.length} pages need more than ${MAX_SESSIONS} slots`);
+    const raw = { ...emptySnapshot(), sessions: Object.fromEntries(ids.map((k, i) => [k, { colors: [0, EMPTY], touchedAt: i }])) };
+    assert.deepEqual(Object.keys(validateSnapshot(raw).sessions).sort(), ids.slice().sort());
+});
+
 test('multi-tab: a newer write from another tab is never silently overwritten', () => {
     const backend = memoryBackend();
     const storage = createStorage({ backend });
@@ -496,6 +541,26 @@ test('entry settings: stored preference > URL parameter > browser', () => {
 });
 
 // ── async hint service ──
+test('strings: both languages share keys and parameters, and English counts read naturally', () => {
+    const params = s => [...new Set([...s.matchAll(/\{(\w+)/g)].map(m => m[1]))].sort();
+    assert.deepEqual(Object.keys(_strings.en).sort(), Object.keys(_strings.zh).sort());
+    for (const key of Object.keys(_strings.zh)) assert.deepEqual(params(_strings.en[key]), params(_strings.zh[key]), key);
+    const before = globalThis.document;
+    globalThis.document = { documentElement: {} };
+    try {
+        setLang('en');
+        assert.equal(t('status.remaining', { n: 1 }), '1 region left to paint');
+        assert.equal(t('status.remaining', { n: 2 }), '2 regions left to paint');
+        assert.equal(t('status.conflicts', { n: 1 }), '1 neighbouring pair shares a color');
+        assert.equal(t('status.conflicts', { n: 3 }), '3 neighbouring pairs share a color');
+        assert.equal(t('status.swapsUsed', { n: 1, best: 2 }), '1 swap · best 2');
+        setLang('zh');
+        assert.equal(t('status.remaining', { n: 1 }), '还有 1 块未着色');
+    } finally {
+        globalThis.document = before;
+    }
+});
+
 test('hint service: tagged replies, timeout and cancellation never touch state', async () => {
     const silent = () => ({ postMessage() {}, onmessage: null, onerror: null });
     const svc = createHintService({ timeoutMs: 40, workerFactory: silent });

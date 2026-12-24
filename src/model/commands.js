@@ -153,8 +153,11 @@ export function execute(puzzle, state, cmd) {
         const target = initialColors(puzzle);
         const changes = [];
         for (let i = 0; i < n; i++) if (state.colors[i] !== target[i]) changes.push([i, state.colors[i], target[i]]);
-        if (!changes.length) return reject(state, 'noop');
-        return { ok: true, state: commit(state, { k: 'restart', c: changes }, target), changes };
+        if (!changes.length && !state.hintsUsed) return reject(state, 'noop');
+        // A restart begins a new attempt, which may be finished unassisted. The entry
+        // remembers the hints it set aside: undoing the restart brings them back.
+        const entry = { k: 'restart', c: changes, h: state.hintsUsed };
+        return { ok: true, state: { ...commit(state, entry, target), hintsUsed: 0 }, changes };
     }
     case 'undo': {
         if (!state.undo.length) return reject(state, 'empty-history');
@@ -167,6 +170,7 @@ export function execute(puzzle, state, cmd) {
                 colors,
                 undo: state.undo.slice(0, -1),
                 redo: state.redo.concat([entry]),
+                hintsUsed: state.hintsUsed + (entry.h || 0),
                 stateRevision: state.stateRevision + 1,
             },
             changes: entry.c.map(([i, b, a]) => [i, a, b]),
@@ -187,6 +191,7 @@ export function execute(puzzle, state, cmd) {
                 droppedSwaps: h.droppedSwaps,
                 truncated: h.truncated,
                 redo: state.redo.slice(0, -1),
+                hintsUsed: Math.max(0, state.hintsUsed - (entry.h || 0)),
                 stateRevision: state.stateRevision + 1,
             },
             changes: entry.c,
@@ -217,7 +222,8 @@ export function restoreState(puzzle, raw) {
     const entryOk = e => e && typeof e === 'object' && ['fill', 'erase', 'swap', 'restart'].includes(e.k)
         && Array.isArray(e.c) && e.c.every(ch => Array.isArray(ch) && ch.length === 3
             && Number.isInteger(ch[0]) && ch[0] >= 0 && ch[0] < n && colorOk(ch[1]) && colorOk(ch[2])
-            && puzzle.fixed[ch[0]] === EMPTY);
+            && puzzle.fixed[ch[0]] === EMPTY)
+        && (e.h === undefined || (e.k === 'restart' && Number.isInteger(e.h) && e.h >= 0));
     const base = createState(puzzle);
     let undo = Array.isArray(raw.undo) && raw.undo.every(entryOk) ? raw.undo.slice(-MAX_HISTORY) : null;
     let redo = Array.isArray(raw.redo) && raw.redo.every(entryOk) ? raw.redo.slice(-MAX_HISTORY) : null;

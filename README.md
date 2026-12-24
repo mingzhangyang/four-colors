@@ -2,7 +2,7 @@
 
 用四种颜色修复一部失色地图册：相邻区域不同色，在边界之间寻找协调的秩序。独立开发、独立部署的单页解谜游戏（vanilla JavaScript + Vite + SVG）。
 
-当前阶段：**首发候选已实现**——32 个主线关、8 个修复短篇、60 张自由选玩的编号地图、收藏配色与导出均可玩。编号地图不再按日期开放；Cloudflare 已有生产 Worker 和域名绑定（2026-10-17 核查），但 Git 自动构建尚未关联，公开站点可访问性、真人试玩与真机验收仍需确认（见 [实现状态](docs/implementation-status.md)）。
+当前阶段：**已上线，待真人与真机验收**——32 个主线关、8 个修复短篇、60 张自由选玩的编号地图、收藏配色与导出均可玩。`main` 由 Cloudflare Workers Builds 自动部署到正式域名；真人试玩、真机和读屏验收仍需完成（见 [实现状态](docs/implementation-status.md)）。
 
 - [完整实现方案（持续维护的详细规格）](docs/implementation-plan.md)
 - [实现状态与验收证据](docs/implementation-status.md)
@@ -11,7 +11,7 @@
 - [四色地图示意图](docs/diagrams/fourfold-atlas-four-colors.svg)
 - [Mini Games Collection](https://github.com/mingzhangyang/games)
 
-生产域名：`https://four-colors.orangely.xyz`。Cloudflare 已部署名为 `four-colors` 的 Worker 并绑定域名；该版本由 Wrangler 发布，不能证明其与最新 `main` 的内容相同。GitHub 自动部署仍需在现有 Worker 的 Settings → Builds 中连接仓库，详情见 [部署与回滚](docs/deploy.md)。
+生产域名：`https://four-colors.orangely.xyz`。合并到 `main` 后由 Workers Builds 自动构建并发布到名为 `four-colors` 的 Worker；核对与回滚见 [部署与回滚](docs/deploy.md)。
 
 ## 快速开始
 

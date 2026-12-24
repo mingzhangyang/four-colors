@@ -91,6 +91,15 @@ function scalePath(d, k) {
     return d.replace(/-?\d+(\.\d+)?/g, m => String(Number(m) * k));
 }
 
+/** Draw one line, shrinking the type so it never runs past maxWidth. */
+function fitText(ctx, text, x, y, maxWidth, { size, min, font }) {
+    for (let s = size; s >= min; s--) {
+        ctx.font = font(s);
+        if (ctx.measureText(text).width <= maxWidth) break;
+    }
+    ctx.fillText(text, x, y, maxWidth);
+}
+
 function drawSeal(ctx, cx, cy, r, text) {
     ctx.save();
     ctx.translate(cx, cy);
@@ -106,7 +115,7 @@ function drawSeal(ctx, cx, cy, r, text) {
     ctx.font = `600 ${r * 0.5}px "Songti SC", "Noto Serif SC", serif`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(text, 0, 2);
+    ctx.fillText(text, 0, 2, r * 1.75);
     ctx.restore();
 }
 
@@ -123,16 +132,18 @@ export function renderPage(level, colors, { palette, texture = true, contrast = 
     ctx.fillStyle = PAPER;
     ctx.fillRect(0, 0, w + margin * 2, h + margin * 2 + header);
     ctx.fillStyle = INK;
-    ctx.font = '600 24px "Songti SC", "Noto Serif SC", Georgia, serif';
-    ctx.fillText(title, margin, margin + 18);
-    ctx.font = '14px system-ui, sans-serif';
+    const sealR = 30;
+    const sealX = w + margin - 34;
+    // the heading shares its line with the (slightly rotated) seal
+    const lineW = (seal ? sealX - sealR * 1.15 - 8 : w + margin) - margin;
+    fitText(ctx, title, margin, margin + 18, lineW, { size: 24, min: 15, font: s => `600 ${s}px "Songti SC", "Noto Serif SC", Georgia, serif` });
     ctx.fillStyle = '#5b6266';
-    ctx.fillText(subtitle, margin, margin + 42);
+    fitText(ctx, subtitle, margin, margin + 42, lineW, { size: 14, min: 11, font: s => `${s}px system-ui, sans-serif` });
     ctx.save();
     ctx.translate(margin - x, margin + header - y);
     drawPage(ctx, level, colors, { palette, texture, contrast });
     ctx.restore();
-    if (seal) drawSeal(ctx, w + margin - 34, margin + 22, 30, seal);
+    if (seal) drawSeal(ctx, sealX, margin + 22, sealR, seal);
     return cv;
 }
 
