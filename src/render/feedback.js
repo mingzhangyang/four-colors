@@ -4,11 +4,12 @@
 import { el, clear } from './dom.js';
 
 export function createToasts(host) {
-    const region = el('div', { class: 'toasts', role: 'region', 'aria-live': 'polite', 'aria-label': 'Notices' });
+    const region = el('div', { class: 'toasts', role: 'region', 'aria-live': 'polite' });
     host.append(region);
     const shown = new Map();
     return {
-        show(key, text, { actions = [], timeout = 4200 } = {}) {
+        /** Toasts with actions wait for an answer unless a timeout is given. */
+        show(key, text, { actions = [], timeout = actions.length ? 0 : 4200 } = {}) {
             if (shown.has(key)) shown.get(key).remove();
             const node = el('div', { class: 'toast', role: actions.length ? 'alert' : 'status' }, [el('span', { class: 'toast-text' }, [text])]);
             if (actions.length) {
@@ -24,7 +25,7 @@ export function createToasts(host) {
             }
             region.append(node);
             shown.set(key, node);
-            if (timeout && !actions.length) {
+            if (timeout) {
                 setTimeout(() => {
                     if (shown.get(key) === node) { node.remove(); shown.delete(key); }
                 }, timeout);
@@ -36,6 +37,9 @@ export function createToasts(host) {
         },
         has(key) {
             return shown.has(key);
+        },
+        setLabel(text) {
+            region.setAttribute('aria-label', text);
         },
     };
 }

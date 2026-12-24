@@ -34,12 +34,11 @@ function statusLine(rec, inProgress) {
     return inProgress ? t('level.inProgress') : '';
 }
 
-function card({ href, number, name, meta, locked, done, independent, challenge, thumbNode, ariaLabel }) {
+function card({ href, number, name, meta, locked, done, independent, challenge, thumbNode }) {
     const tag = locked ? 'div' : 'a';
     const node = el(tag, {
         class: `level-card${locked ? ' is-locked' : ''}${done ? ' is-done' : ''}`,
         href: locked ? null : href,
-        'aria-label': ariaLabel,
         'aria-disabled': locked ? 'true' : null,
     }, [
         el('div', { class: 'card-thumb' }, [thumbNode || el('div', { class: 'thumb-placeholder' }),
@@ -58,7 +57,7 @@ function card({ href, number, name, meta, locked, done, independent, challenge, 
 export function createAtlasView(ctx) {
     const root = el('section', { class: 'atlas', 'aria-labelledby': 'atlas-title' });
     const cover = el('header', { class: 'cover' });
-    const tabs = el('nav', { class: 'tabs', role: 'tablist', 'aria-label': t('tabs.label') });
+    const tabs = el('nav', { class: 'tabs', role: 'tablist' });
     const panel = el('div', { class: 'tab-panel', role: 'tabpanel', tabindex: '-1' });
     const foot = el('footer', { class: 'atlas-foot' });
     root.append(cover, tabs, panel, foot);
@@ -95,6 +94,7 @@ export function createAtlasView(ctx) {
 
     function renderTabs() {
         clear(tabs);
+        tabs.setAttribute('aria-label', t('tabs.label'));
         for (const tab of TABS) {
             const selected = tab === ctx.tab();
             const b = el('button', {
@@ -146,7 +146,6 @@ export function createAtlasView(ctx) {
                 locked,
                 done: rec && rec.completed,
                 independent: rec && rec.independent,
-                ariaLabel: `${t('level.page', { n: entry.index })} ${tx(entry.name)}. ${locked ? t('level.locked') : statusLine(rec, ctx.inProgress(entry.id))}`,
             });
             grid.append(c);
             return c;
@@ -187,7 +186,6 @@ export function createAtlasView(ctx) {
                 done: rec && rec.completed,
                 independent: rec && rec.independent,
                 challenge: rec && rec.challenge,
-                ariaLabel: `${entry.id} ${tx(entry.name)}. ${lock || kind}`,
             });
             grid.append(c);
             return c;
@@ -268,7 +266,7 @@ export function createAtlasView(ctx) {
                     el('span', { class: 'card-meta' }, [date]),
                     el('span', { class: 'card-actions' }, [
                         el('button', { type: 'button', class: 'btn btn-small', onclick: () => ctx.exportItem(item) }, [icon('download'), t('collection.export')]),
-                        el('button', { type: 'button', class: 'btn btn-small btn-ghost', onclick: () => ctx.deleteItem(item) }, [icon('trash'), t('collection.delete')]),
+                        el('button', { type: 'button', class: 'btn btn-small btn-ghost', onclick: () => ctx.deleteItem(item, name) }, [icon('trash'), t('collection.delete')]),
                     ]),
                 ]),
             ]);

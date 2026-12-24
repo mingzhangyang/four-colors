@@ -17,6 +17,7 @@ import { createStorage, createSaveManager, validateSnapshot, emptySnapshot, stor
 import index from '../src/content/generated/index.js';
 import manifest from '../src/content/generated/daily-manifest.js';
 import { resolveEntry, sanitizeSettings } from '../src/services/settings.js';
+import { t, setLang, _strings } from '../src/i18n.js';
 
 // ── independent helpers (never the solver under test) ──
 function bruteForceColorings(adj, k, preset = null) {
@@ -540,6 +541,26 @@ test('entry settings: stored preference > URL parameter > browser', () => {
 });
 
 // ── async hint service ──
+test('strings: both languages share keys and parameters, and English counts read naturally', () => {
+    const params = s => [...new Set([...s.matchAll(/\{(\w+)/g)].map(m => m[1]))].sort();
+    assert.deepEqual(Object.keys(_strings.en).sort(), Object.keys(_strings.zh).sort());
+    for (const key of Object.keys(_strings.zh)) assert.deepEqual(params(_strings.en[key]), params(_strings.zh[key]), key);
+    const before = globalThis.document;
+    globalThis.document = { documentElement: {} };
+    try {
+        setLang('en');
+        assert.equal(t('status.remaining', { n: 1 }), '1 region left to paint');
+        assert.equal(t('status.remaining', { n: 2 }), '2 regions left to paint');
+        assert.equal(t('status.conflicts', { n: 1 }), '1 neighbouring pair shares a color');
+        assert.equal(t('status.conflicts', { n: 3 }), '3 neighbouring pairs share a color');
+        assert.equal(t('status.swapsUsed', { n: 1, best: 2 }), '1 swap · best 2');
+        setLang('zh');
+        assert.equal(t('status.remaining', { n: 1 }), '还有 1 块未着色');
+    } finally {
+        globalThis.document = before;
+    }
+});
+
 test('hint service: tagged replies, timeout and cancellation never touch state', async () => {
     const silent = () => ({ postMessage() {}, onmessage: null, onerror: null });
     const svc = createHintService({ timeoutMs: 40, workerFactory: silent });

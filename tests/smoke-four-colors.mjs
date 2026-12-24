@@ -11,6 +11,7 @@ import { existsSync } from 'node:fs';
 import { chromium } from 'playwright';
 import { startServer } from './lib/serve.mjs';
 import { ART_SAMPLES, ART_ENVELOPE_RADIUS } from '../src/render/scenery.js';
+import index from '../src/content/generated/index.js';
 import manifest from '../src/content/generated/daily-manifest.js';
 
 const DIST = process.env.SMOKE_DIR || 'dist';
@@ -833,6 +834,120 @@ await scenario('collection: opens the coloring that was just painted, not the fi
     await page.waitForSelector('.collect-bar:not([hidden])');
     assert.deepEqual(await colors(page), second);
     assert.deepEqual(await page.evaluate(() => window.__fourColors.snapshot.progress.FC01.solution), first, 'the first solve stays on record');
+    await ctx.close();
+});
+
+await scenario('collection: unsaved recoloring is offered on leaving, and a deletion can be undone', async () => {
+    const item = (uid, c) => ({ uid, id: 'FC01', revision: 1, colors: [c, 1, 2, 3], texture: true, savedAt: 1 });
+    const { page, ctx, errors } = await open({ hash: '#/collect/FC01', seed: { ...seedDone(['FC01']), collection: [item('aa', 0), item('bb', 1)] } });
+    await page.waitForSelector('.collect-bar:not([hidden])');
+    // leaving an untouched page asks nothing
+    await page.click('.collect-bar .btn-primary');
+    await page.waitForSelector('.collection-card');
+    assert.equal(await page.locator('.toast').count(), 0);
+    await page.goBack();
+    await page.waitForSelector('.collect-bar:not([hidden])');
+    const start = await colors(page);
+    const wanted = (start[0] + 1) % 4;
+    await pickColor(page, wanted);
+    await tap(page, 0);
+    await page.click('.collect-bar .btn-primary');
+    await page.waitForSelector('.toast .toast-actions');
+    assert.match(await page.locator('.toast').textContent(), /四块田.*还没有收藏/);
+    assert.equal(await page.locator('dialog[open]').count(), 0, 'never blocks');
+    await page.click('.toast .btn-primary');
+    assert.equal(await page.locator('.collection-card').count(), 3);
+    const stored = () => page.evaluate(k => JSON.parse(localStorage.getItem(k)).collection.map(c => [c.uid, c.colors[0]]), SAVE_KEY);
+    assert.equal((await stored())[0][1], wanted);
+    // delete the middle card, then take it back
+    const before = await stored();
+    await page.locator('.collection-card').nth(1).locator('.btn-ghost').click();
+    assert.equal(await page.locator('.collection-card').count(), 2);
+    assert.equal((await stored()).length, 2);
+    await page.locator('.toast', { hasText: '已删除' }).locator('.btn').click();
+    assert.equal(await page.locator('.collection-card').count(), 3);
+    assert.deepEqual(await stored(), before, 'restored in place');
+    assert.deepEqual(errors, []);
+    await ctx.close();
+});
+
+await scenario('language and texture state follow every bar, dialog and page', async () => {
+    const item = (uid, texture) => ({ uid, id: 'FC01', revision: 1, colors: [0, 1, 2, 3], texture, savedAt: 1 });
+    const { page, ctx, errors } = await open({ hash: '#/p/FC01', seed: { ...seedDone([]), collection: [item('aa', true), item('bb', false)] } });
+    await waitPlay(page, 'FC01');
+    await solveFromWitness(page);
+    assert.match(await page.locator('.complete-bar').innerText(), /下一页/);
+    const setLanguage = async lang => {
+        await page.click('.topbar-right .icon-btn:last-child');
+        await page.click(`input[name="lang"][value="${lang}"]`);
+        const title = await page.locator('#settings-title').textContent();
+        const focused = await page.evaluate(() => document.activeElement.value);
+        await page.click('.settings-sheet .btn-primary');
+        return { title, focused };
+    };
+    assert.deepEqual(await setLanguage('en'), { title: 'Settings', focused: 'en' }, 'the open dialog switches too and keeps focus');
+    assert.match(await page.locator('.complete-bar').innerText(), /Next page/);
+    assert.doesNotMatch(await page.locator('.complete-bar').innerText(), /[\u4e00-\u9fff]/);
+    const texture = page.locator('.collect-bar .btn').first();
+    for (const [uid, on] of [['aa', 'true'], ['bb', 'false'], ['aa', 'true']]) {
+        await page.evaluate(h => { location.hash = h; }, `#/c/${uid}`);
+        await page.waitForFunction(u => window.__fourColors.play?.collectUid === u, uid);
+        assert.equal(await texture.getAttribute('aria-pressed'), on, uid);
+    }
+    assert.match(await page.locator('.collect-bar').innerText(), /Save this coloring/);
+    await setLanguage('zh');
+    assert.match(await page.locator('.collect-bar').innerText(), /收藏当前配色/);
+    // "stay on this page" belongs to one page only
+    await page.evaluate(() => { location.hash = '#/p/FC01'; });
+    await waitPlay(page, 'FC01');
+    await page.click('.complete-bar .btn-ghost');
+    assert.equal(await page.locator('.complete-bar .btn-ghost').isVisible(), false);
+    await page.evaluate(() => { location.hash = '#/p/FC02'; });
+    await waitPlay(page, 'FC02');
+    await solveFromWitness(page);
+    await page.evaluate(() => { location.hash = '#/p/FC01'; });
+    await waitPlay(page, 'FC01');
+    assert.equal(await page.locator('.complete-bar .btn-ghost').isVisible(), true);
+    assert.deepEqual(errors, []);
+    await ctx.close();
+});
+
+await scenario('exported heading never runs under the seal, in either language', async () => {
+    const recordText = () => {
+        window.__drawn = [];
+        const draw = CanvasRenderingContext2D.prototype.fillText;
+        CanvasRenderingContext2D.prototype.fillText = function (text, x, y, max) {
+            const m = this.getTransform();
+            window.__drawn.push({ text, left: m.a * x + m.c * y + m.e, width: Math.min(this.measureText(text).width, max ?? Infinity) * Math.hypot(m.a, m.b), centred: this.textAlign === 'center' });
+            return draw.apply(this, arguments);
+        };
+    };
+    for (const [lang, locale] of [['en', 'en-US'], ['zh', 'zh-CN']]) {
+        const ids = index.main.slice().sort((a, b) => b.name[lang].length - a.name[lang].length).slice(0, 3).map(e => e.id);
+        const { page, ctx } = await open({ hash: '#/atlas/ch1', locale, init: recordText, seed: seedDone(ids) });
+        for (const id of ids) {
+            await page.evaluate(h => { window.__drawn.length = 0; location.hash = h; }, `#/collect/${id}`);
+            await waitPlay(page, id);
+            const download = page.waitForEvent('download');
+            await page.click('.collect-bar .btn:nth-child(3)');
+            await download;
+            const drawn = await page.evaluate(() => window.__drawn);
+            const seal = drawn.find(d => d.centred);
+            const sealLeft = seal.left - 2 * 33.4; // 30 wide each way, rotated, drawn at 2×
+            assert.equal(drawn.length, 3);
+            for (const d of drawn.filter(x => !x.centred)) assert.ok(d.left + d.width <= sealLeft, `${lang} ${id}: “${d.text}” runs under the seal`);
+            assert.ok(seal.width <= 2 * 60, `${lang}: seal text fits its frame`);
+        }
+        await ctx.close();
+    }
+});
+
+await scenario('visible labels are part of the spoken names', async () => {
+    const { page, ctx } = await open({ hash: '#/atlas/ch1', seed: seedDone(['FC01']) });
+    const card = page.getByRole('link', { name: '01 四块田 已修复 · 独立完成', exact: true });
+    await card.click();
+    await waitPlay(page, 'FC01');
+    assert.equal(await page.locator('.paint[data-c="2"]').getAttribute('aria-label'), '3 青绿（方格）');
     await ctx.close();
 });
 

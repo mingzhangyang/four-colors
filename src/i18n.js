@@ -178,6 +178,10 @@ const STRINGS = {
         'collection.delete': '删除',
         'collection.open': '打开',
         'collection.done': '完成',
+        'collection.unsaved': '「{name}」的新配色还没有收藏。',
+        'collection.keep': '收藏',
+        'collection.discard': '不用了',
+        'collection.deleted': '已删除「{name}」。',
         'collection.texture': '纹理',
         'collection.fullWork': '完整作品',
         'collection.fullWorkLead': '四章三十二页拼成的整本地图册。',
@@ -196,6 +200,7 @@ const STRINGS = {
         'toast.conflictKeep': '保留本页',
         'toast.historyTrimmed': '历史较长，只能撤销最近 {n} 步。',
         'toast.revisionChanged': '这一页的地图已经更新，原来的颜色未沿用；完成记录仍然保留。',
+        'a11y.notices': '通知',
         'a11y.map': '地图。方向键选择区域，数字 1 到 4 选颜料，回车填色，退格擦除。',
         'a11y.region': '{region}，{color}{fixed}{target}，相邻 {neighbours}{conflict}',
         'a11y.fixed': '，固定印章',
@@ -265,15 +270,15 @@ const STRINGS = {
         'tool.views': 'Turn the page over',
         'tool.close': 'Close',
         'status.pickColor': 'Pick a pigment, then tap a blank region of the map.',
-        'status.remaining': '{n} regions left to paint',
-        'status.conflicts': '{n} neighbouring pairs share a color',
-        'status.conflictsAll': 'All painted, but {n} neighbouring pairs share a color',
+        'status.remaining': '{n} {n|region|regions} left to paint',
+        'status.conflicts': '{n} neighbouring {n|pair shares|pairs share} a color',
+        'status.conflictsAll': 'All painted, but {n} neighbouring {n|pair shares|pairs share} a color',
         'status.tooManyColors': '{used} colors used — this page allows {max}',
         'status.blocked': 'All {n} colors already touch the outlined blank ({region}). Repaint a neighbour without a lock to free one up.',
         'status.prefilled': 'Painted regions without a lock can be repainted.',
         'status.prefilledFree': 'Every painted region can be repainted.',
         'status.targets': 'Target seals {met} / {total}',
-        'status.swapsUsed': '{n} swaps · best {best}',
+        'status.swapsUsed': '{n} {n|swap|swaps} · best {best}',
         'status.complete': 'Restored',
         'status.completeAgain': 'This page is restored',
         'status.fixed': 'This region carries a fixed seal and cannot change',
@@ -292,7 +297,7 @@ const STRINGS = {
         'swap.notInPair': 'That region is neither {a} nor {b}',
         'swap.confirm': 'Swap',
         'swap.cancel': 'Cancel',
-        'swap.done': '{n} regions swapped',
+        'swap.done': '{n} {n|region|regions} swapped',
         'complete.stay': 'Stay on this page',
         'complete.next': 'Next page',
         'complete.collect': 'Recolor for collection',
@@ -314,7 +319,7 @@ const STRINGS = {
         'hint.lookConflict': 'Look at this border: both sides share one color.',
         'hint.conflictRule': 'Neighbours must differ: {a} or {b} has to change.',
         'hint.fixConflict': 'You could change {region} to {color}.',
-        'hint.lookRegion': 'Look at {region}: its neighbours already use {n} colors.',
+        'hint.lookRegion': 'Look at {region}: its neighbours already use {n} {n|color|colors}.',
         'hint.mustBe': '{region} must be {color} — any other color leaves the page unsolvable.',
         'hint.excluded': '{region} cannot be {colors}; those already touch it.',
         'hint.canBe': '{region} can be {colors}; each still leads to a finished page.',
@@ -384,6 +389,10 @@ const STRINGS = {
         'collection.delete': 'Delete',
         'collection.open': 'Open',
         'collection.done': 'Done',
+        'collection.unsaved': 'Your new coloring of “{name}” is not saved yet.',
+        'collection.keep': 'Save',
+        'collection.discard': 'Discard',
+        'collection.deleted': 'Deleted “{name}”.',
         'collection.texture': 'Patterns',
         'collection.fullWork': 'The complete work',
         'collection.fullWorkLead': 'All thirty-two pages of the four chapters, together.',
@@ -400,8 +409,9 @@ const STRINGS = {
         'toast.conflict': 'Another tab saved newer progress.',
         'toast.conflictLoad': 'Load that progress',
         'toast.conflictKeep': 'Keep this tab',
-        'toast.historyTrimmed': 'Long history: only the last {n} steps can be undone.',
+        'toast.historyTrimmed': 'Long history: only the last {n} {n|step|steps} can be undone.',
         'toast.revisionChanged': 'This page’s map was updated; your old colors were not carried over. Your completion record is kept.',
+        'a11y.notices': 'Notices',
         'a11y.map': 'Map. Arrow keys choose a region, 1 to 4 pick a pigment, Enter paints, Backspace erases.',
         'a11y.region': '{region}, {color}{fixed}{target}, touches {neighbours}{conflict}',
         'a11y.fixed': ', fixed seal',
@@ -427,9 +437,16 @@ export function getLang() {
     return lang;
 }
 
+/** `{n}` inserts a parameter; `{n|region|regions}` picks the singular when n is 1. */
 export function t(key, params = null) {
     let s = STRINGS[lang][key] ?? STRINGS.zh[key] ?? key;
-    if (params) s = s.replace(/\{(\w+)\}/g, (m, k) => (params[k] !== undefined ? String(params[k]) : m));
+    if (params) {
+        s = s.replace(/\{(\w+)(?:\|([^|}]*)\|([^}]*))?\}/g, (m, k, one, other) => {
+            if (params[k] === undefined) return m;
+            if (one === undefined) return String(params[k]);
+            return Number(params[k]) === 1 ? one : other;
+        });
+    }
     return s;
 }
 

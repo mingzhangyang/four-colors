@@ -95,7 +95,7 @@ export function createGame({ root, storage, saves, settings, hints, audio, now =
         dailyInfo: () => dailyInfo(),
         collection: () => snap.collection,
         exportItem: item => exportCollectionItem(item),
-        deleteItem: item => deleteCollectionItem(item),
+        deleteItem: (item, name) => deleteCollectionItem(item, name),
         fullWork: () => ({ done: index.main.filter(e => isDone(e.id)).length, total: index.main.length }),
     });
 
@@ -351,6 +351,10 @@ export function createGame({ root, storage, saves, settings, hints, audio, now =
             if (view === 'atlas') atlas.render();
             if (view === 'play') { refreshPlayLabels(); renderPlay(); }
             if (view === 'full') openFull();
+            if (settingsDialog.open) {
+                renderSettings();
+                settingsDialog.querySelector('input[name="lang"]:checked').focus();
+            }
         }
         if (key === 'theme') applyTheme();
         if (key === 'motion') {
@@ -381,6 +385,7 @@ export function createGame({ root, storage, saves, settings, hints, audio, now =
     }
 
     function refreshChrome() {
+        toasts.setLabel(t('a11y.notices'));
         brand.querySelector('.brand-text').textContent = t('app.title');
         backBtn.setAttribute('aria-label', t('nav.back'));
         backBtn.title = t('nav.back');
@@ -396,6 +401,11 @@ export function createGame({ root, storage, saves, settings, hints, audio, now =
     }
 
     function openSettings() {
+        renderSettings();
+        settingsDialog.showModal();
+    }
+
+    function renderSettings() {
         clear(settingsDialog);
         const s = settings.all();
         const radio = (name, value, label, current) => el('label', { class: 'choice' }, [
@@ -429,7 +439,6 @@ export function createGame({ root, storage, saves, settings, hints, audio, now =
                 el('div', { class: 'sheet-actions' }, [el('button', { class: 'btn btn-primary', value: 'close' }, [t('settings.close')])]),
             ]),
         );
-        settingsDialog.showModal();
     }
     settingsDialog.addEventListener('close', () => { if (view === 'atlas') atlas.render(); });
 
@@ -519,6 +528,7 @@ export function createGame({ root, storage, saves, settings, hints, audio, now =
         hints.cancelAll();
         pointer.cancel();
         if (saveTimer) flushSave();
+        if (play.kind === 'collect' && lookOf(play) !== play.savedLook) offerDraft(draftOf(play, pageTitle()));
         play = null;
     }
 
@@ -635,6 +645,7 @@ export function createGame({ root, storage, saves, settings, hints, audio, now =
             override: null,
             pulse: false,
         };
+        play.savedLook = lookOf(play);
         play.eval = evaluate(puzzle, state.colors);
         play.complete = kind !== 'collect' && play.eval.complete;
         snap.current = { kind, id: level.id, revision: level.revision };
@@ -646,6 +657,7 @@ export function createGame({ root, storage, saves, settings, hints, audio, now =
         playEl.dataset.chapter = level.chapter;
         playEl.classList.toggle('swap-only', swapOnlyPuzzle(puzzle));
         pageEl.classList.remove('reveal-now', 'celebrate');
+        completeBar.classList.remove('stayed');
         applyPalette();
         map.mount(level, {
             texture: kind === 'collect' ? play.collectTexture : settings.get('texture'),
@@ -687,7 +699,7 @@ export function createGame({ root, storage, saves, settings, hints, audio, now =
         mapHost.setAttribute('aria-label', `${pageTitle()}. ${t('a11y.map')}`);
         palette.setAttribute('aria-label', t('tool.palette'));
         paintBtns.forEach((b, c) => {
-            b.setAttribute('aria-label', colorWithPattern(c));
+            b.setAttribute('aria-label', `${c + 1} ${colorWithPattern(c)}`);
             b.title = `${colorWithPattern(c)} (${c + 1})`;
         });
         undoBtn.setAttribute('aria-label', t('tool.undo'));
@@ -699,6 +711,9 @@ export function createGame({ root, storage, saves, settings, hints, audio, now =
         for (const [b, k] of labels) b.querySelector('.tray-label').textContent = t(k);
         swapConfirm.textContent = t('swap.confirm');
         swapCancel.textContent = t('swap.cancel');
+        // rebuilt by the next render: their labels and pressed state belong to this page and language
+        completeBar.dataset.for = '';
+        clear(collectBar);
         const notes = [];
         if (lv.note && play.kind !== 'collect') notes.push(tx(lv.note));
         // a page that opens half painted may start as a dead end: say what may change
@@ -1225,29 +1240,57 @@ export function createGame({ root, storage, saves, settings, hints, audio, now =
         }
     }
 
-    function saveCollection() {
-        const p = play;
-        if (!p || p.kind !== 'collect') return;
-        if (p.collectUid) {
-            const item = snap.collection.find(c => c.uid === p.collectUid);
-            if (item) {
-                item.colors = p.state.colors.slice();
-                item.texture = p.collectTexture;
-                item.savedAt = now();
-                if (flushSave()) toasts.show('collect', t('collection.saved'));
-                return;
-            }
+    /** What a collection page looks like, to tell whether it has unsaved changes. */
+    function lookOf(p) {
+        return `${p.state.colors.join()}|${p.collectTexture}`;
+    }
+
+    function draftOf(p, name) {
+        return { uid: p.collectUid, id: p.level.id, revision: p.level.revision, colors: p.state.colors.slice(), texture: p.collectTexture, name };
+    }
+
+    /** Put a coloring into the collection (or update its item). Returns the uid, or null when full. */
+    function storeDraft(draft) {
+        const { id, revision, texture } = draft;
+        const look = { colors: draft.colors.slice(), texture, savedAt: now() };
+        const item = draft.uid && snap.collection.find(c => c.uid === draft.uid);
+        if (item) {
+            Object.assign(item, look);
+            return item.uid;
         }
         if (snap.collection.length >= MAX_COLLECTION) {
             toasts.show('collect', t('collection.full', { n: MAX_COLLECTION }));
-            return;
+            return null;
         }
-        const uid = `${p.level.id.toLowerCase()}-${now().toString(36)}`;
-        snap.collection.unshift({ uid, id: p.level.id, revision: p.level.revision, colors: p.state.colors.slice(), texture: p.collectTexture, savedAt: now() });
+        const uid = `${id.toLowerCase()}-${now().toString(36)}`;
+        snap.collection.unshift({ uid, id, revision, ...look });
+        return uid;
+    }
+
+    function saveCollection() {
+        const p = play;
+        if (!p || p.kind !== 'collect') return;
+        const uid = storeDraft(draftOf(p));
+        if (!uid) return;
         p.collectUid = uid;
+        p.savedLook = lookOf(p);
         snap.current.uid = uid;
         if (flushSave()) toasts.show('collect', t('collection.saved'));
         history.replaceState(null, '', `#/c/${uid}`);
+    }
+
+    /** Leaving a recolored page never blocks, but it does not drop the work silently either. */
+    function offerDraft(draft) {
+        toasts.show(`draft:${draft.uid || draft.id}`, t('collection.unsaved', { name: draft.name }), {
+            actions: [
+                { label: t('collection.keep'), primary: true, run: () => {
+                    if (!storeDraft(draft)) { offerDraft(draft); return; }
+                    if (flushSave()) toasts.show('collect', t('collection.saved'));
+                    if (view === 'atlas') atlas.render();
+                } },
+                { label: t('collection.discard'), run: () => {} },
+            ],
+        });
     }
 
     async function exportColors(level, colors, texture) {
@@ -1282,10 +1325,25 @@ export function createGame({ root, storage, saves, settings, hints, audio, now =
         }
     }
 
-    function deleteCollectionItem(item) {
+    function deleteCollectionItem(item, name) {
+        const at = snap.collection.findIndex(c => c.uid === item.uid);
+        if (at < 0) return;
         snap.collection = snap.collection.filter(c => c.uid !== item.uid);
         flushSave();
         atlas.render();
+        toasts.show(`deleted:${item.uid}`, t('collection.deleted', { name }), {
+            timeout: 10_000,
+            actions: [{ label: t('tool.undo'), primary: true, run: () => {
+                if (snap.collection.some(c => c.uid === item.uid)) return;
+                if (snap.collection.length >= MAX_COLLECTION) {
+                    toasts.show('collect', t('collection.full', { n: MAX_COLLECTION }));
+                    return;
+                }
+                snap.collection.splice(at, 0, item);
+                flushSave();
+                if (view === 'atlas') atlas.render();
+            } }],
+        });
     }
 
     async function openFull() {
