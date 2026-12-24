@@ -822,6 +822,7 @@ a {
 }
 
 .layer-fx,
+.layer-blocked,
 .layer-conflicts,
 .layer-preview,
 .layer-hint,
@@ -902,6 +903,16 @@ a {
 
 .locked-hatch {
     fill: rgba(177, 39, 27, 0.32);
+}
+
+.blocked-region {
+    fill: color-mix(in srgb, var(--conflict) 9%, transparent);
+    stroke: var(--conflict);
+    stroke-width: 2.6;
+    stroke-dasharray: 2 5;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    vector-effect: non-scaling-stroke;
 }
 
 .hint-region {

@@ -232,6 +232,66 @@ await scenario('painting, conflict borders, undo and redo', async () => {
     await ctx.close();
 });
 
+await scenario('a walled-in blank is outlined and explained, and repainting a neighbour clears it', async () => {
+    // FC07 region D is the playtest sketch: one plot ringed by exactly four others
+    const { page, ctx, errors } = await open({ hash: '#/p/FC07', seed: seedDone(['FC01', 'FC02', 'FC03', 'FC04', 'FC05', 'FC06']) });
+    await waitPlay(page, 'FC07');
+    const { centre, ring } = await page.evaluate(() => {
+        const { adj, ids } = window.__fourColors.play.level;
+        const i = ids.indexOf('D');
+        return { centre: i, ring: adj[i] };
+    });
+    assert.equal(ring.length, 4);
+    for (const [k, r] of ring.entries()) {
+        assert.equal(await page.locator('.blocked-region').count(), 0);
+        await pickColor(page, k);
+        await tap(page, r);
+    }
+    assert.equal(await page.locator('.blocked-region').count(), 1);
+    assert.match(await statusText(page), /圈出的空白（D）四周已用满 4 种颜色.*没有锁/);
+    assert.equal(await page.evaluate(() => window.__fourColors.play.state.hintsUsed), 0, 'stating the rule is not a hint');
+    // the wall opens as soon as one neighbour reuses a color it does not touch
+    const free = await page.evaluate(rs => {
+        const { adj } = window.__fourColors.play.level;
+        const c = window.__fourColors.play.state.colors;
+        for (const r of rs) for (const s of rs) if (r !== s && !adj[r].includes(s) && !adj[r].some(j => c[j] === c[s])) return { r, c: c[s] };
+        return null;
+    }, ring);
+    await pickColor(page, free.c);
+    await tap(page, free.r);
+    assert.equal(await page.locator('.blocked-region').count(), 0);
+    assert.match(await statusText(page), /还有/);
+    assert.equal((await colors(page))[centre], -1);
+    assert.deepEqual(errors, []);
+    await ctx.close();
+});
+
+await scenario('pages that open half painted say what may be changed', async () => {
+    const { page, ctx, errors } = await open({ hash: '#/p/FC16', viewport: { width: 320, height: 454 }, seed: seedDone(['FC26']) });
+    // every page whose starting colors already leave a blank without any color
+    const pages = ['FC16', 'FC20', 'FC22', 'FC25', 'FC27', 'FC30', 'FC31', 'D004', 'D009', 'D014', 'D019', 'D024', 'D029', 'D034', 'D039', 'D044', 'D049', 'D054', 'D059'];
+    const quiet = ['D004', 'D034']; // dead ends that are not visible as a walled-in blank yet
+    for (const id of pages) {
+        await page.evaluate(h => { location.hash = h; }, id.startsWith('D') ? `#/daily/${Number(id.slice(1))}` : `#/p/${id}`);
+        await waitPlay(page, id);
+        assert.match(await page.locator('.legend').textContent(), /都可以改/, `${id} names what may change`);
+        assert.equal(await page.locator('.blocked-region').count() > 0, !quiet.includes(id), id);
+        if (!quiet.includes(id)) assert.match(await statusText(page), /四周已用满 4 种颜色/, id);
+        const fit = await page.evaluate(() => {
+            const dock = document.querySelector('.dock-main').getBoundingClientRect();
+            const s = document.querySelector('svg.map').getScreenCTM().a;
+            return { bottom: dock.bottom - innerHeight, r: Math.min(...window.__fourColors.play.level.labels.map(l => l[2])) * s };
+        });
+        assert.ok(fit.bottom <= 0.5, `${id}: dock pushed ${fit.bottom}px off screen`);
+        assert.ok(fit.r >= 9, `${id}: smallest region radius ${fit.r.toFixed(1)}px`);
+    }
+    await page.evaluate(() => { location.hash = '#/p/FC18'; });
+    await waitPlay(page, 'FC18');
+    assert.doesNotMatch(await page.locator('.legend').textContent(), /都可以改/, 'locked clues alone need no such note');
+    assert.deepEqual(errors, []);
+    await ctx.close();
+});
+
 await scenario('completion: records, seal, landmarks and next page without a blocking dialog', async () => {
     const { page, ctx, errors } = await open({ hash: '#/p/FC01' });
     await waitPlay(page, 'FC01');

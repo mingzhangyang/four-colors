@@ -5,15 +5,18 @@
 // uses its own breadth-first search, and geometry is sampled on a grid.
 
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test, run } from './lib/harness.mjs';
 import { levelChecksum } from '../src/content/checksum.js';
 import index from '../src/content/generated/index.js';
+import manifest from '../src/content/generated/daily-manifest.js';
 import { ART_SAMPLES, ART_ENVELOPE_RADIUS, artworkFor, borderPaths } from '../src/render/scenery.js';
 
 const chapters = await Promise.all([1, 2, 3, 4].map(n => import(`../src/content/generated/chapter-${n}.js`).then(m => m.default)));
 const MAIN = chapters.flat();
 const STORIES = (await import('../src/content/generated/stories.js')).default;
 const ALL = [...MAIN, ...STORIES];
+const NUMBERED = manifest.entries.map(e => JSON.parse(readFileSync(new URL(`../public/daily/${e.id}.r${e.revision}.json`, import.meta.url), 'utf8')));
 const byId = id => ALL.find(l => l.id === id);
 const E = -1;
 
@@ -390,6 +393,40 @@ test('prefilled trap pages are conflict-free yet cannot be finished without repa
     for (const lv of ALL.filter(l => l.tags.includes('prefilled') && l.actions.includes('swap') && !swapOnly(l))) {
         const start = startColors(lv);
         assert.equal(bruteForce(lv.adj, 4, start).found, 0, `${lv.id} needs a rearrangement`);
+    }
+});
+
+test('no page is impossible: locks alone always leave a completion and never surround a blank', () => {
+    // Plain backtracking kept apart from src/model: only locked stamps are
+    // binding, so every other painted region may be changed by the player.
+    const completes = (adj, locks, maxColors) => {
+        const c = locks.slice();
+        const rec = () => {
+            let pick = -1;
+            let options = null;
+            for (let i = 0; i < c.length; i++) {
+                if (c[i] >= 0) continue;
+                const free = [0, 1, 2, 3].filter(x => !adj[i].some(j => c[j] === x));
+                if (!options || free.length < options.length) { pick = i; options = free; }
+            }
+            if (pick < 0) return new Set(c).size <= maxColors;
+            for (const x of options) {
+                c[pick] = x;
+                if (rec()) return true;
+            }
+            c[pick] = -1;
+            return false;
+        };
+        return !adj.some((ns, i) => c[i] >= 0 && ns.some(j => c[j] === c[i])) && rec();
+    };
+    assert.ok(NUMBERED.length >= 60);
+    for (const lv of [...ALL, ...NUMBERED]) {
+        const max = lv.goals.maxColors || 4;
+        assert.ok(completes(lv.adj, lv.fixed, max), `${lv.id} has no completion`);
+        lv.adj.forEach((ns, i) => {
+            const locked = new Set(ns.map(j => lv.fixed[j]).filter(c => c >= 0));
+            assert.ok(lv.fixed[i] >= 0 || locked.size < max, `${lv.id}:${lv.ids[i]} is walled in by locks`);
+        });
     }
 });
 

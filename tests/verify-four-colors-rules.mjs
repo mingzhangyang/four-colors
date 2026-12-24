@@ -7,7 +7,7 @@ import { test, run } from './lib/harness.mjs';
 import { buildMesh } from '../tools/lib/mesh-build.mjs';
 import { compileMesh } from '../tools/lib/mesh-compiler.mjs';
 import { grid2x2, k4Disc, hexRing, bands } from '../tools/levels/shapes.mjs';
-import { EMPTY, evaluate, findConflicts, isValidSolution } from '../src/model/rules.js';
+import { EMPTY, evaluate, findConflicts, isValidSolution, blockedRegions } from '../src/model/rules.js';
 import { createState, execute, restoreState, serializeState, swapCount, trimSavedHistory, MAX_HISTORY } from '../src/model/commands.js';
 import { kempeComponent, previewSwap, shortestSwapPath } from '../src/model/kempe.js';
 import { solve, countSolutions, isExtendable, nearestSolution, chromaticNumber, viableCandidates } from '../src/model/solver.js';
@@ -139,6 +139,16 @@ test('completion follows the rules, not a reference coloring (multiple solutions
     assert.ok(isValidSolution(p, [0, 1, 0, 1]));
     assert.ok(isValidSolution(p, [2, 3, 1, 0]));
     assert.ok(!isValidSolution(p, [0, 0, 1, 2]));
+});
+
+test('a blank region is blocked only when its neighbours use every allowed color', () => {
+    // the playtest sketch: a centre plot ringed by four plots
+    const wheel = [[1, 2, 3, 4], [0, 2, 4], [0, 1, 3], [0, 2, 4], [0, 1, 3]];
+    assert.deepEqual(blockedRegions(wheel, [-1, 0, 1, 2, 3]), [0]);
+    assert.deepEqual(blockedRegions(wheel, [-1, 0, 1, 0, 3]), [], 'repainting one neighbour frees a color');
+    assert.deepEqual(blockedRegions(wheel, [-1, 0, 1, 2, -1]), []);
+    assert.deepEqual(blockedRegions(wheel, [1, 0, 1, 2, 3]), [], 'painted regions are conflicts, not blocked');
+    assert.deepEqual(blockedRegions(wheel, [-1, 0, 1, 2, -1], 3), [0], 'fewer-color pages run out earlier');
 });
 
 test('fixed stamps cannot change and must hold for completion', () => {

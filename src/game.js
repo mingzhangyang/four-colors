@@ -7,7 +7,7 @@ import {
     index, manifest, loadLevel, loadChapter, loadStories, nextMainId, loadDaily, dailyEntryById,
 } from './content/levels.js';
 import { chapterById, paletteFor } from './content/chapters.js';
-import { EMPTY, evaluate } from './model/rules.js';
+import { EMPTY, evaluate, blockedRegions } from './model/rules.js';
 import { createState, execute, restoreState, serializeState, swapCount, trimSavedHistory } from './model/commands.js';
 import { previewSwap } from './model/kempe.js';
 import { createMap } from './render/map.js';
@@ -695,6 +695,10 @@ export function createGame({ root, storage, saves, settings, hints, audio, now =
         swapCancel.textContent = t('swap.cancel');
         const notes = [];
         if (lv.note && play.kind !== 'collect') notes.push(tx(lv.note));
+        // a page that opens half painted may start as a dead end: say what may change
+        if (play.kind !== 'collect' && allowed('fill') && (lv.initial || []).some(c => c !== EMPTY)) {
+            notes.push(t(lv.fixed.some(c => c !== EMPTY) ? 'status.prefilled' : 'status.prefilledFree'));
+        }
         if (lv.water) notes.push(t('status.water'));
         legend.textContent = notes.join(' ');
         legend.hidden = notes.length === 0;
@@ -721,6 +725,13 @@ export function createGame({ root, storage, saves, settings, hints, audio, now =
     }
 
     // ───────────────────────── rendering ─────────────────────────
+    /** Blank regions without any color left; matching neighbours are reported first. */
+    function blockedNow() {
+        const p = play;
+        if (p.kind === 'collect' || p.complete || p.eval.conflictCount || !p.eval.maxColorsOk) return [];
+        return blockedRegions(p.puzzle.adj, p.state.colors, p.eval.maxColors);
+    }
+
     function statusText() {
         const p = play;
         const ev = p.eval;
@@ -746,6 +757,8 @@ export function createGame({ root, storage, saves, settings, hints, audio, now =
         }
         if (ev.conflictCount) return ev.empty ? t('status.conflicts', { n: ev.conflictCount }) : t('status.conflictsAll', { n: ev.conflictCount });
         if (!ev.maxColorsOk) return t('status.tooManyColors', { used: ev.colorsUsed, max: ev.maxColors });
+        const blocked = p.state.tool === 'swap' ? [] : blockedNow();
+        if (blocked.length) return t('status.blocked', { region: listJoin(blocked.map(regionName)), n: ev.maxColors });
         const parts = [];
         if (ev.targetsTotal) parts.push(t('status.targets', { met: ev.targetsMet, total: ev.targetsTotal }));
         if (p.level.goals.optimalSwaps) parts.push(t('status.swapsUsed', { n: swapCount(p.state), best: p.level.goals.optimalSwaps }));
@@ -798,6 +811,7 @@ export function createGame({ root, storage, saves, settings, hints, audio, now =
         map.render({
             colors: state.colors,
             conflicts: p.kind === 'collect' ? [] : p.eval.conflicts,
+            blocked: blockedNow(),
             preview: p.preview && p.preview.regions.length ? p.preview : null,
             hint: p.hint && p.hintRevision === state.stateRevision ? p.hint : null,
             focus: p.focus,

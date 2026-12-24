@@ -70,6 +70,7 @@ export function createMap({ onPointerTarget = null } = {}) {
             textures: svg('g', { class: 'layer-textures' }),
             fx: svg('g', { class: 'layer-fx' }),
             ink: svg('g', { class: 'layer-ink' }),
+            blocked: svg('g', { class: 'layer-blocked' }),
             conflicts: svg('g', { class: 'layer-conflicts' }),
             preview: svg('g', { class: 'layer-preview' }),
             hint: svg('g', { class: 'layer-hint' }),
@@ -153,7 +154,7 @@ export function createMap({ onPointerTarget = null } = {}) {
         textureNodes[i].setAttribute('data-c', c);
     }
 
-    /** model: { colors, conflicts, preview, hint, focus, complete, swapPick } */
+    /** model: { colors, conflicts, blocked, preview, hint, focus, complete, swapPick } */
     function render(model) {
         lastModel = model;
         if (!level) return;
@@ -165,6 +166,9 @@ export function createMap({ onPointerTarget = null } = {}) {
         }
         root.classList.toggle('show-texture', opts.texture);
         root.classList.toggle('is-complete', Boolean(model.complete));
+
+        clear(layers.blocked);
+        for (const i of model.blocked || []) layers.blocked.append(outlineOf(i, 'blocked-region'));
 
         clear(layers.conflicts);
         for (const [a, b] of model.conflicts || []) {
